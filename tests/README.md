@@ -6,9 +6,9 @@ that pattern is in the explicit target source list and fails configuration if a
 suite is omitted. Support programs under `tests/support` are harness fixtures,
 not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
-`tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, and `tests/runtime/time_random_test.cpp` comprise the independent `gloin_standard_test` target.
+`tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-The current source definitions and CTest discovery contain **1303 tests**:
+The current source definitions and CTest discovery contain **1304 tests**:
 
 | Suite | Tests |
 | --- | ---: |
@@ -81,6 +81,7 @@ The current source definitions and CTest discovery contain **1303 tests**:
 | TimeRandomRuntimeTest | 13 |
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
+| ExecutorRuntimeTest | 1 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
 | EnumTest | 3 |

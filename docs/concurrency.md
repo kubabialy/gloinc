@@ -248,6 +248,32 @@ executable retains its loops and uses one pointer-sized stack slot per element.
 
 ## Executor frames and bounded I/O
 
+The first SPEC-042 increment implements the internal executor in
+[`executor_runtime.h`](../src/executor_runtime.h). Its owner sets the frame
+count and aligned byte budget at construction. Scheduling copies a frame and
+queues its entry point. One call to `drive_one` dispatches the oldest ready
+continuation. A step that suspends returns its next entry point to the executor.
+Its frame, including live locals, stays in place. A matching wake queues it at
+the tail. A completed frame retains its slot and bytes until collection copies
+the result and releases the frame.
+
+The runtime preallocates slot and FIFO metadata proportional to the frame
+count. Admission scans the slots and allocates the frame rounded up to
+`alignof(std::max_align_t)`, with one alignment unit for an empty frame.
+This increment supports trivially copyable frames up to that alignment. The
+result occupies a prefix of the frame. Dispatch and wake take constant time
+apart from the task's own work. Each turn supplies a wake key scoped to the
+executor, slot generation and operation. Only the owner may deliver it, after
+the step has returned. A duplicate or late notification cannot queue the task
+again. Keys expire at executor destruction.
+
+The [runtime test](../tests/runtime/executor_test.cpp) schedules a reader and a
+marker. A nonblocking socket read would block, the marker finishes, and only
+then does the peer send a byte. All three dispatches record the driver thread
+identity. The driver supplies readiness explicitly in this increment. Checked
+Gloin scheduling and suspension, socket registration, cancellation and deadline
+polling are subsequent steps. The source examples below describe that contract.
+
 The executor has one owner thread. At construction the caller supplies hard
 limits for live frames, total aligned frame bytes, sockets and registrations.
 Reserve space for a ready queue entry and terminal result for every admitted
