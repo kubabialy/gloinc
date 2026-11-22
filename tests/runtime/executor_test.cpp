@@ -101,3 +101,93 @@ TEST(ExecutorRuntimeTest, PendingReaderLetsMarkerFinishOnTheDriverThread) {
     EXPECT_EQ(observed.order, "ABR");
     EXPECT_EQ(exec.drive_one(), GLOIN_STD_WOULD_BLOCK);
 }
+
+TEST(ExecutorRuntimeTest, SlotsAndAlignedBytesStayChargedUntilCollection) {
+    constexpr size_t unit = alignof(std::max_align_t);
+    auto finish = [](void *, Wake) noexcept -> Continuation { return {}; };
+    std::byte value{42};
+    auto bytes = std::span(&value, 1);
+    Task task;
+    Executor zero_slots(0, unit), too_small(1, unit - 1);
+    EXPECT_EQ(zero_slots.schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+    EXPECT_EQ(too_small.schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+
+    // Each executor runs out of a different resource on its second admission.
+    Executor slot_limited(1, 2 * unit), byte_limited(2, unit);
+    for (auto *exec : {&slot_limited, &byte_limited}) {
+        ASSERT_EQ(exec->schedule(finish, bytes, 1, task), GLOIN_STD_OK);
+        Task original = task;
+        EXPECT_EQ(exec->schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+        ASSERT_EQ(exec->drive_one(), GLOIN_STD_OK);
+        EXPECT_EQ(exec->collect(task, {}), GLOIN_STD_INVALID);
+        EXPECT_EQ(exec->schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+        value = std::byte{0};
+        EXPECT_EQ(exec->collect(task, bytes), GLOIN_STD_OK);
+        EXPECT_EQ(value, std::byte{42});
+        EXPECT_EQ(exec->collect(original, bytes), GLOIN_STD_INVALID);
+
+        ASSERT_EQ(exec->schedule(finish, {}, 0, task), GLOIN_STD_OK);
+        EXPECT_EQ(exec->drive_one(), GLOIN_STD_OK);
+        EXPECT_EQ(exec->collect(task, {}), GLOIN_STD_OK);
+    }
+}
+
+namespace {
+struct RetryFrame {
+    Executor *driver;
+    Wake *key;
+    int remaining;
+};
+Continuation retry(void *storage, Wake current) noexcept {
+    auto &frame = *static_cast<RetryFrame *>(storage);
+    *frame.key = current;
+    EXPECT_EQ(frame.driver->drive_one(), GLOIN_STD_IN_PROGRESS);
+    return {--frame.remaining ? retry : nullptr};
+}
+} // namespace
+
+TEST(ExecutorRuntimeTest, WakeBelongsToOneSuspensionOfOneTask) {
+    Executor exec(1, 128), foreign(1, 128);
+    Wake key{}, foreign_key{};
+    RetryFrame frame{&exec, &key, 3}, foreign_frame{&foreign, &foreign_key, 2};
+    Task task;
+    const auto initial = std::as_bytes(std::span(&frame, 1));
+    ASSERT_EQ(exec.schedule(retry, initial, 0, task), GLOIN_STD_OK);
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    Wake first = key;
+    Task foreign_task;
+    ASSERT_EQ(foreign.schedule(retry, std::as_bytes(std::span(&foreign_frame, 1)), 0, foreign_task),
+              GLOIN_STD_OK);
+    ASSERT_EQ(foreign.drive_one(), GLOIN_STD_OK);
+    EXPECT_FALSE(foreign.wake(first));
+    EXPECT_TRUE(foreign.wake(foreign_key));
+    EXPECT_EQ(foreign.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(foreign.collect(task, {}), GLOIN_STD_INVALID);
+    EXPECT_EQ(foreign.collect(foreign_task, {}), GLOIN_STD_OK);
+    std::thread other([&] {
+        EXPECT_FALSE(exec.wake(first));
+        EXPECT_EQ(exec.drive_one(), GLOIN_STD_INVALID);
+        EXPECT_EQ(exec.collect(task, {}), GLOIN_STD_INVALID);
+    });
+    other.join();
+    EXPECT_TRUE(exec.wake(first));
+    EXPECT_FALSE(exec.wake(first));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_FALSE(exec.wake(first));
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_WOULD_BLOCK);
+    EXPECT_TRUE(exec.wake(key));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(task, {}), GLOIN_STD_OK);
+
+    // The same executor slot and the same first operation now belong to a new task.
+    Task replacement;
+    ASSERT_EQ(exec.schedule(retry, initial, 0, replacement), GLOIN_STD_OK);
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_FALSE(exec.wake(first));
+    EXPECT_EQ(exec.collect(task, {}), GLOIN_STD_INVALID);
+    EXPECT_TRUE(exec.wake(key));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_TRUE(exec.wake(key));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(replacement, {}), GLOIN_STD_OK);
+}
