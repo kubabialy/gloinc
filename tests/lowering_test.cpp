@@ -1977,15 +1977,19 @@ TEST(LoweringTest, RejectsUnsupportedGloinOperationsInsteadOfSilentlyDroppingThe
 
 TEST(LoweringTest, RejectsCustomTypesNestedInsideFunctionSignatures) {
     mlir::MLIRContext context;
-    auto module = parse(context, R"(
-        module { func.func private @pending(!gloin.deferred<i32>) }
-    )");
-    ASSERT_TRUE(module);
-    Diagnostics diagnostics;
-    EXPECT_FALSE(lower_to_llvm(std::move(module), diagnostics));
-    ASSERT_TRUE(diagnostics.has_errors());
-    EXPECT_EQ(diagnostics.all().front().stage, DiagnosticStage::Lowering);
-    EXPECT_NE(diagnostics.all().front().message.find("type"), std::string::npos);
+    auto reject = [&](const char *type, DiagnosticStage stage, const char *reason) {
+        auto module =
+            parse(context, std::string("module { func.func private @pending(") + type + ") }");
+        ASSERT_TRUE(module);
+        Diagnostics diagnostics;
+        EXPECT_FALSE(lower_to_llvm(std::move(module), diagnostics));
+        ASSERT_TRUE(diagnostics.has_errors());
+        EXPECT_EQ(diagnostics.all().front().stage, stage);
+        EXPECT_NE(diagnostics.all().front().message.find(reason), std::string::npos);
+    };
+    reject("!gloin.deferred<i32>", DiagnosticStage::Verification,
+           "cannot cross a function signature");
+    reject("!gloin.string", DiagnosticStage::Lowering, "complete layout signature");
 }
 
 TEST(LoweringTest, RejectsUnresolvedConversionCastsAtExportBoundary) {
