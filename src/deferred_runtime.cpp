@@ -16,6 +16,12 @@ namespace {
 thread_local Driver *active;
 std::atomic<uint64_t> next_key{1};
 constexpr size_t alignment = alignof(std::max_align_t);
+static_assert(sizeof(ReadRequest) == 24 && offsetof(ReadRequest, start) == 8 &&
+              offsetof(ReadRequest, end) == 16);
+static_assert(sizeof(ReadChunk) == 264 && offsetof(ReadChunk, bytes) == 8);
+static_assert(sizeof(ReadReply) == 296 && offsetof(ReadReply, value) == 8 &&
+              offsetof(ReadReply, message) == 272 && offsetof(ReadReply, length) == 280 &&
+              offsetof(ReadReply, code) == 288 && offsetof(ReadReply, os_error) == 292);
 
 void fail(workers::Launch &out, const char *message, int32_t code) {
     out = {1, nullptr, message, std::strlen(message), code, 0};
@@ -204,14 +210,14 @@ void Driver::join(void *handle, void *result, size_t size) {
 extern "C" void gloin_task_schedule(workers::Launch *out, const void *exec, Step step,
                                     const void *args, uint64_t args_size, uint64_t saved_size,
                                     uint64_t result_size) {
-    if (!active || exec != active) {
+    if (!active || exec != active->reference()) {
         fail(*out, "inactive executor", GLOIN_STD_INVALID);
         return;
     }
     active->schedule(out, step, args, args_size, saved_size, result_size);
 }
 extern "C" void gloin_task_join(const void *exec, void *handle, void *result, uint64_t size) {
-    if (!active || exec != active)
+    if (!active || exec != active->reference())
         std::abort();
     active->join(handle, result, size);
 }

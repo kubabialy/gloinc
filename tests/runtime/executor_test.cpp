@@ -217,15 +217,20 @@ TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRe
         return 0;
     };
     gloin::workers::Launch a{}, b{};
-    gloin_task_schedule(&a, &driver, reader, &key, sizeof(key), sizeof(int), sizeof(int));
-    gloin_task_schedule(&b, &driver, marker_step, nullptr, 0, 0, sizeof(int));
+    // Copying the source facade does not borrow the executor it represents.
+    const uint8_t copied = *static_cast<const uint8_t *>(driver.reference());
+    gloin_task_schedule(&a, &copied, reader, &key, sizeof(key), sizeof(int), sizeof(int));
+    ASSERT_TRUE(a.failed);
+    EXPECT_EQ(a.code, GLOIN_STD_INVALID);
+    gloin_task_schedule(&a, driver.reference(), reader, &key, sizeof(key), sizeof(int), sizeof(int));
+    gloin_task_schedule(&b, driver.reference(), marker_step, nullptr, 0, 0, sizeof(int));
     ASSERT_FALSE(a.failed);
     ASSERT_FALSE(b.failed);
     int value = 0;
-    gloin_task_join(&driver, b.handle, &value, sizeof(value));
+    gloin_task_join(driver.reference(), b.handle, &value, sizeof(value));
     EXPECT_EQ(value, 7);
     unsigned char byte = 31;
     ASSERT_EQ(send(peer.sockets[1], &byte, 1, 0), 1);
-    gloin_task_join(&driver, a.handle, &value, sizeof(value));
+    gloin_task_join(driver.reference(), a.handle, &value, sizeof(value));
     EXPECT_EQ(value, 42);
 }

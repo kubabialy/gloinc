@@ -30,6 +30,8 @@ class Driver {
     ~Driver();
     Driver(const Driver &) = delete;
     Driver &operator=(const Driver &) = delete;
+    // Borrow this one-byte @task.Executor value for the synchronous Gloin driver call.
+    const void *reference() const { return &capability; }
     uint64_t connection_key() const { return key; }
     void schedule(workers::Launch *out, Step step, const void *args, size_t args_size,
                   size_t saved_size, size_t result_size);
@@ -40,6 +42,7 @@ class Driver {
     static Continuation run(void *frame, Wake wake) noexcept;
     bool read(Record &record);
     void poll_read(int timeout);
+    const uint8_t capability = 0;
     Executor executor;
     const size_t limit;
     int socket;
