@@ -39,7 +39,7 @@ class Executor {
     // initial contains the complete trivially copyable frame. Its prefix holds
     // the terminal result. A failed admission leaves the queue and output alone.
     int32_t schedule(Continuation::Step entry, std::span<const std::byte> initial,
-                     size_t result_bytes, Task &out);
+                     size_t result_bytes, Task &out, size_t result_offset = 0);
     int32_t drive_one(); // WOULD_BLOCK when no task is ready. Never waits.
     bool wake(Wake key);
     int32_t collect(Task task, std::span<std::byte> result);

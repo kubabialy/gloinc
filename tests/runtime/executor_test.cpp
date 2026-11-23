@@ -1,3 +1,4 @@
+#include "deferred_runtime.h"
 #include "executor_runtime.h"
 #include "net_runtime.h"
 #include "stdlib_runtime.h"
@@ -6,6 +7,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 using namespace gloin::tasks;
@@ -190,4 +192,40 @@ TEST(ExecutorRuntimeTest, WakeBelongsToOneSuspensionOfOneTask) {
     EXPECT_TRUE(exec.wake(key));
     ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
     EXPECT_EQ(exec.collect(replacement, {}), GLOIN_STD_OK);
+}
+
+TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRead) {
+    Peer peer;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
+    Driver driver(2, 256, std::exchange(peer.sockets[0], -1));
+    uint64_t key = driver.connection_key();
+    auto reader = [](const void *args, void *result, void *saved, ReadRequest *request,
+                     const ReadReply *reply) -> int32_t {
+        if (!reply) {
+            *request = {*static_cast<const uint64_t *>(args), 0, UINT64_MAX};
+            *static_cast<int *>(saved) = 11;
+            return 1;
+        }
+        EXPECT_FALSE(reply->failed);
+        EXPECT_EQ(reply->value.count, 1u);
+        *static_cast<int *>(result) = *static_cast<int *>(saved) + reply->value.bytes[0];
+        return 0;
+    };
+    auto marker_step = [](const void *, void *result, void *, ReadRequest *,
+                          const ReadReply *) -> int32_t {
+        *static_cast<int *>(result) = 7;
+        return 0;
+    };
+    gloin::workers::Launch a{}, b{};
+    gloin_task_schedule(&a, &driver, reader, &key, sizeof(key), sizeof(int), sizeof(int));
+    gloin_task_schedule(&b, &driver, marker_step, nullptr, 0, 0, sizeof(int));
+    ASSERT_FALSE(a.failed);
+    ASSERT_FALSE(b.failed);
+    int value = 0;
+    gloin_task_join(&driver, b.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 7);
+    unsigned char byte = 31;
+    ASSERT_EQ(send(peer.sockets[1], &byte, 1, 0), 1);
+    gloin_task_join(&driver, a.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 42);
 }

@@ -13,6 +13,7 @@ struct Executor::Slot {
     uint64_t operation = 0;
     size_t charge = 0;
     size_t result_bytes = 0;
+    size_t result_offset = 0;
     std::unique_ptr<void, decltype(&std::free)> frame{nullptr, &std::free};
     Continuation::Step step = nullptr;
     int32_t status = GLOIN_STD_OK;
@@ -42,8 +43,9 @@ void Executor::enqueue(size_t index) {
 }
 
 int32_t Executor::schedule(Continuation::Step entry, std::span<const std::byte> initial,
-                           size_t result_bytes, Task &out) {
-    if (owner != std::this_thread::get_id() || !entry || result_bytes > initial.size())
+                           size_t result_bytes, Task &out, size_t result_offset) {
+    if (owner != std::this_thread::get_id() || !entry || result_offset > initial.size() ||
+        result_bytes > initial.size() - result_offset)
         return GLOIN_STD_INVALID;
     constexpr size_t alignment = alignof(std::max_align_t);
     if (initial.size() > std::numeric_limits<size_t>::max() - (alignment - 1))
@@ -63,6 +65,7 @@ int32_t Executor::schedule(Continuation::Step entry, std::span<const std::byte> 
             std::memcpy(slot.frame.get(), initial.data(), initial.size());
         slot.charge = charge;
         slot.result_bytes = result_bytes;
+        slot.result_offset = result_offset;
         slot.step = entry;
         slot.status = GLOIN_STD_OK;
         slot.operation = 0;
@@ -119,7 +122,9 @@ int32_t Executor::collect(Task task, std::span<std::byte> result) {
     if (slot->state != State::complete)
         return GLOIN_STD_IN_PROGRESS;
     if (slot->status == GLOIN_STD_OK && !result.empty())
-        std::memcpy(result.data(), slot->frame.get(), result.size());
+        std::memcpy(result.data(),
+                    static_cast<const std::byte *>(slot->frame.get()) + slot->result_offset,
+                    result.size());
     slot->frame.reset();
     used_bytes -= slot->charge;
     slot->state = State::empty;
