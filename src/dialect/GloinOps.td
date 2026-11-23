@@ -716,6 +716,22 @@ def JoinOp : Gloin_Op<"join", []> {
     // let assemblyFormat = "$handle attr-dict `:` type($handle) `->` type($result)";
 }
 
+def ScheduleOp : Gloin_Op<"schedule"> {
+    let arguments = (ins GloinPointer:$executor, FlatSymbolRefAttr:$callee, Variadic<AnyType>:$inputs);
+    let results = (outs GloinResult:$handle);
+    let hasVerifier = 1;
+}
+def CollectOp : Gloin_Op<"collect"> {
+    let arguments = (ins GloinPointer:$executor, GloinDeferred:$handle, TypeAttr:$layout_type);
+    let results = (outs GloinResult:$result);
+    let hasVerifier = 1;
+}
+def AwaitReadOp : Gloin_Op<"await_read"> {
+    let arguments = (ins GloinStruct:$connection, GloinStruct:$deadline);
+    let results = (outs GloinResult:$reply);
+    let hasVerifier = 1;
+}
+
 // Async Call Op (for deferred functions)
 // def handle: Deferred<Result<T, E>> = fetch_config(...);
 def AsyncCallOp : Gloin_Op<"async_call", [CallOpInterface]> {

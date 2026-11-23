@@ -1023,7 +1023,7 @@ TEST_F(CoreAcceptanceTest, RejectDeferredSpawn) {
 }
 
 TEST_F(CoreAcceptanceTest, RejectDeferredAwait) {
-    rejects("reject/deferred_await.gloin", "legacy");
+    rejects("reject/deferred_await.gloin", "await requires a deferred function");
 }
 
 TEST_F(CoreAcceptanceTest, RejectDeferredRun) { rejects("reject/deferred_run.gloin", "core"); }
@@ -1105,7 +1105,7 @@ TEST_F(CoreAcceptanceTest, RejectBorrowedWorkerInputs) {
 }
 
 TEST_F(CoreAcceptanceTest, RejectDeferredDeferred) {
-    rejects("reject/deferred_deferred.gloin", "Concurrency");
+    rejects("reject/deferred_deferred.gloin", "must be scheduled");
 }
 
 TEST_F(CoreAcceptanceTest, RejectDeferredTypeI128) {

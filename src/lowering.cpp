@@ -1,10 +1,10 @@
 #include "lowering.h"
-#include "worker_lowering.h"
 #include "aggregate_representation.h"
 #include "compilation_timings.h"
+#include "deferred_lowering.h"
 #include "dialect/GloinDialect.h"
-#include "gir_float_checks.h"
 #include "gir_float_batches.h"
+#include "gir_float_checks.h"
 #include "gir_range_proofs.h"
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
@@ -27,6 +27,7 @@
 #include "packed_ir.h"
 #include "selection_lowering.h"
 #include "target_layout.h"
+#include "worker_lowering.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -2170,9 +2171,10 @@ bool check_legality(mlir::ModuleOp module, bool final) {
                 mlir::isa<mlir::UnrealizedConversionCastOp>(op) ||
                 mlir::isa<
                     gloin::StructDefinitionOp, gloin::FromLayoutOp, gloin::ToLayoutOp,
-                    gloin::SpawnOp, gloin::JoinOp, gloin::WorkerSlotsOp, gloin::WorkerPutOp,
-                    gloin::WorkerTakeOp, gloin::WorkerSlotsEndOp, gloin::AbiCallOp, gloin::SwitchOp, gloin::MatchOp, gloin::MatchYieldOp,
-                    gloin::CaseTestOp, gloin::ConstantOp, gloin::AssertOp,
+                    gloin::ScheduleOp, gloin::CollectOp, gloin::AwaitReadOp, gloin::SpawnOp,
+                    gloin::JoinOp, gloin::WorkerSlotsOp, gloin::WorkerPutOp, gloin::WorkerTakeOp,
+                    gloin::WorkerSlotsEndOp, gloin::AbiCallOp, gloin::SwitchOp, gloin::MatchOp,
+                    gloin::MatchYieldOp, gloin::CaseTestOp, gloin::ConstantOp, gloin::AssertOp,
                     gloin::ExactIntegerWidenOp, gloin::EndianConvertOp, gloin::IntegerConvertOp,
                     gloin::CheckedIntegerBinaryOp, gloin::CheckedFloatBinaryOp,
                     gloin::RequireFiniteOp, gloin::CheckedIntegerCompareOp,
@@ -2216,7 +2218,8 @@ bool check_legality(mlir::ModuleOp module, bool final) {
                                       gloin::GloinPackedArrayType, gloin::GloinPackedSlotType,
                                       gloin::GloinPackedSliceType, gloin::GloinEnumType,
                                       gloin::GloinStructType, gloin::GloinStringType,
-                                      gloin::GloinErrorType, gloin::GloinResultType, gloin::GloinSpawnType>(type);
+                                      gloin::GloinErrorType, gloin::GloinResultType,
+                                      gloin::GloinSpawnType, gloin::GloinDeferredType>(type);
             if (!legal) {
                 op->emitError(final ? "Type is not legal at LLVM export: "
                                     : "No supported lowering for type: ")
@@ -2280,6 +2283,8 @@ bool verify_module(mlir::ModuleOp module, Diagnostics &diagnostics,
     auto result = mlir::verify(module);
     if (mlir::succeeded(result))
         result = gloin::verifyThreadOwnership(module);
+    if (mlir::succeeded(result))
+        result = gloin::tasks::verify(module);
     if (mlir::failed(result) && !diagnostics.has_errors())
         record_error(diagnostics, DiagnosticStage::Verification, module.getLoc(),
                      "Module verification failed", source);
@@ -2319,7 +2324,8 @@ mlir::OwningOpRef<mlir::ModuleOp> lower_to_llvm(mlir::OwningOpRef<mlir::ModuleOp
     }
     CompilationTimings::Stage lowering(timings, "lowering");
     const bool preserve_padding = (*module)->hasAttr("gloin.checked");
-    if (mlir::failed(gloin::workers::lower_launches(*module)))
+    if (mlir::failed(gloin::tasks::lower(*module)) ||
+        mlir::failed(gloin::workers::lower_launches(*module)))
         return {};
     mlir::PassManager passes(module->getContext());
     passes.enableVerifier(true);

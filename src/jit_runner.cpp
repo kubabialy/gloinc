@@ -1,30 +1,32 @@
 #include "jit_runner.h"
-#include "worker_lowering.h"
-#include "worker_runtime.h"
-#include "compilation_timings.h"
 #include "arena_lowering.h"
 #include "arena_runtime.h"
-#include "memory_runtime.h"
-#include "memory_lowering.h"
+#include "compilation_timings.h"
+#include "context_runtime.h"
+#include "context_runtime_internal.h"
+#include "deferred_lowering.h"
+#include "deferred_runtime.h"
+#include "hashmap_runtime.h"
+#include "io_runtime.h"
 #include "lowering.h"
+#include "math_runtime.h"
+#include "memory_lowering.h"
+#include "memory_runtime.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/ExecutionEngine/ExecutionEngine.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
+#include "net_runtime.h"
+#include "random_runtime.h"
 #include "standard_runtime.h"
 #include "stdlib_lowering.h"
 #include "stdlib_runtime.h"
-#include "io_runtime.h"
-#include "net_runtime.h"
-#include "context_runtime.h"
-#include "math_runtime.h"
-#include "time_runtime_internal.h"
-#include "random_runtime.h"
-#include "hashmap_runtime.h"
-#include "context_runtime_internal.h"
 #include "target_layout.h"
+#include "time_runtime_internal.h"
+#include "worker_lowering.h"
+#include "worker_runtime.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include <cstdlib>
@@ -86,6 +88,16 @@ mlir::LLVM::LLVMFuncOp validate_entry(mlir::ModuleOp module, Diagnostics &diagno
     }
     // Only explicitly registered output, defer, and memory ABIs can be external.
     for (auto function : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
+        if (function.getName() == gloin::tasks::schedule_name ||
+            function.getName() == gloin::tasks::collect_name) {
+            if (!function.isExternal() ||
+                function.getFunctionType() !=
+                    gloin::tasks::runtime_type(module.getContext(), function.getName()) ||
+                function.getCConv() != mlir::LLVM::CConv::C ||
+                function.getLinkage() != mlir::LLVM::Linkage::External)
+                execution_error(diagnostics, function.getLoc(), "Invalid executor runtime ABI");
+            continue;
+        }
         if (function.getName() == gloin::workers::launch_name ||
             function.getName() == gloin::workers::join_name) {
             if (!function.isExternal() ||
@@ -223,6 +235,11 @@ ExecutionResult JitRunner::run(mlir::ModuleOp module, const std::vector<std::str
     {
         (*engine)->registerSymbols([](llvm::orc::MangleAndInterner mangle) {
             llvm::orc::SymbolMap symbols;
+            symbols[mangle(gloin::tasks::schedule_name)] =
+                llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&gloin_task_schedule),
+                                             llvm::JITSymbolFlags::Exported);
+            symbols[mangle(gloin::tasks::collect_name)] = llvm::orc::ExecutorSymbolDef(
+                llvm::orc::ExecutorAddr::fromPtr(&gloin_task_join), llvm::JITSymbolFlags::Exported);
             symbols[mangle("gloin_worker_capacity")] = llvm::orc::ExecutorSymbolDef(
                 llvm::orc::ExecutorAddr::fromPtr(&gloin_worker_capacity), llvm::JITSymbolFlags::Exported);
             symbols[mangle(gloin::workers::launch_name)] = llvm::orc::ExecutorSymbolDef(

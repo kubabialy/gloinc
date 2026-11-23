@@ -272,6 +272,10 @@ std::unique_ptr<Expression> GloinParser::parse_prefix_impl() {
         }
         [[fallthrough]];
     case GLOIN_TOKEN_AWAIT:
+        if (mode == ParseMode::Core && current_token.type == GLOIN_TOKEN_AWAIT) {
+            advance_token();
+            return std::make_unique<AwaitExpression>(parse_expression(70));
+        }
         fail("Reserved legacy syntax is not supported: " + std::string(current_token.literal));
     case GLOIN_TOKEN_CHAR:
         fail("Character literals are not supported in the core language");
@@ -396,8 +400,8 @@ std::unique_ptr<Statement> GloinParser::parse_def_statement_impl() {
     bool spawnable = false, deferred = false;
     if (!is_const && (current_token.type == GLOIN_TOKEN_SPAWNABLE ||
                       current_token.type == GLOIN_TOKEN_DEFERRED)) {
-        if (current_token.type == GLOIN_TOKEN_DEFERRED)
-            require_extended("Concurrency declarations");
+        if (current_token.type == GLOIN_TOKEN_DEFERRED && block_depth)
+            fail("deferred functions must be declared at module scope");
         spawnable = current_token.type == GLOIN_TOKEN_SPAWNABLE;
         deferred = current_token.type == GLOIN_TOKEN_DEFERRED;
         advance_token();
@@ -622,6 +626,8 @@ std::unique_ptr<FunctionDefinition> GloinParser::parse_function_definition_impl(
                                                                                 bool deferred) {
     auto name = parse_name();
     auto generics = parse_generic_params();
+    if (mode == ParseMode::Core && deferred && !generics.empty())
+        fail("Generic deferred functions are not supported");
     expect(GLOIN_TOKEN_LPAREN, "Expected '(' after function name");
     std::vector<Parameter> params;
     while (current_token.type != GLOIN_TOKEN_RPAREN) {

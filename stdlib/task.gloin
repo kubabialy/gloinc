@@ -1,0 +1,5 @@
+// An embedder lends its executor to a Gloin driver as &const task.Executor.
+// Admission checks the identity of the active executor before reserving a frame.
+def pub struct Executor {
+    def reserved: u8,
+}

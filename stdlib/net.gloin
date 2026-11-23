@@ -1000,3 +1000,14 @@ def pub struct PacketDevice {
         return;
     }
 }
+
+// An executor-issued connection identity, valid only on the issuing executor.
+def pub struct ConnectionKey {
+    def identity: u64,
+}
+
+// A single bounded read. Zero count means EOF. Bytes after count are zero.
+def pub struct ReadChunk {
+    def pub count: u64,
+    def pub bytes: [u8; 256],
+}

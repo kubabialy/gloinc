@@ -1,0 +1,131 @@
+#include "compiler.h"
+#include "jit_runner.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "native_output.h"
+#include "support/cli_fixture.h"
+#include "support/deferred_peer.h"
+#include "llvm/Support/Path.h"
+
+namespace {
+class DeferredExecutionTest : public gloin_test::CliFixture {};
+
+// All task operations are in the checked source. The embedding entry only
+// hands its compiled driver to the socket peer, exactly as a host would.
+void add_host_entry(mlir::ModuleOp module, bool jit) {
+    using namespace mlir;
+    OpBuilder b(module.getContext());
+    auto loc = module.getLoc();
+    auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+    auto drive = module.lookupSymbol<LLVM::LLVMFuncOp>("drive");
+    ASSERT_TRUE(drive);
+    auto hostType = LLVM::LLVMFunctionType::get(b.getI32Type(), {ptr}, false);
+    b.setInsertionPointToEnd(module.getBody());
+    LLVM::LLVMFuncOp host;
+    if (!jit)
+        host = b.create<LLVM::LLVMFuncOp>(loc, "test_deferred_peer", hostType);
+    auto main = b.create<LLVM::LLVMFuncOp>(loc, "main",
+                                           LLVM::LLVMFunctionType::get(b.getI32Type(), {}, false));
+    b.setInsertionPointToStart(main.addEntryBlock(b));
+    Value entry = b.create<LLVM::AddressOfOp>(loc, drive);
+    LLVM::CallOp call;
+    if (jit) {
+        auto address = reinterpret_cast<uintptr_t>(&test_deferred_peer);
+        Value number =
+            b.create<LLVM::ConstantOp>(loc, b.getI64Type(), b.getI64IntegerAttr(address));
+        Value peer = b.create<LLVM::IntToPtrOp>(loc, ptr, number);
+        call = b.create<LLVM::CallOp>(loc, hostType, ValueRange{peer, entry});
+    } else {
+        call = b.create<LLVM::CallOp>(loc, host, ValueRange{entry});
+    }
+    b.create<LLVM::ReturnOp>(loc, call.getResults());
+}
+
+TEST_F(DeferredExecutionTest, GloinDrivesReaderAndMarkerOnOneThread) {
+    auto path = std::string(gloin_test::core_fixtures) + "/../executor/driver.gloin";
+    mlir::MLIRContext context;
+    auto compiled =
+        compile_source(read(path), path, context, CompilationMode::Module, CompilationOutput::LLVM);
+    std::ostringstream errors;
+    compiled.diagnostics->render(errors);
+    ASSERT_TRUE(compiled.success()) << errors.str();
+    auto native = mlir::OwningOpRef<mlir::ModuleOp>(compiled.module->clone());
+    add_host_entry(*compiled.module, true);
+    auto jit = JitRunner::run(*compiled.module);
+    jit.diagnostics->render(errors);
+    ASSERT_TRUE(jit.success()) << errors.str();
+    EXPECT_EQ(*jit.value, 42);
+
+    add_host_entry(*native, false);
+    for (auto opt : {NativeOptimization::O0, NativeOptimization::O2}) {
+        auto object = directory + "/driver.o";
+        auto program = directory + "/driver";
+        Diagnostics diagnostics;
+        auto ok = emit_native(*native, object, NativeOutput::Object, opt, gloin_test::gloinc,
+                              diagnostics);
+        diagnostics.render(errors);
+        ASSERT_TRUE(ok) << errors.str();
+        llvm::SmallVector<llvm::StringRef> args{
+            gloin_test::test_linker,   object, gloin_test::deferred_peer_archive,
+            gloin_test::arena_runtime, "-o",   program};
+        std::string rpath =
+            "-Wl,-rpath," + llvm::sys::path::parent_path(gloin_test::arena_runtime).str();
+        args.push_back(rpath);
+        if (gloin_test::test_sanitizers)
+            args.push_back("-fsanitize=address,undefined");
+        ASSERT_EQ(llvm::sys::ExecuteAndWait(args.front(), args), 0);
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(program, {program}, std::nullopt, {}, timeout_seconds),
+                  42);
+    }
+}
+} // namespace
+
+TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
+    const std::string prelude = R"(import "@task"; import "@net"; import "@time";
+        def deferred work() -> u32 { return 7; }
+        def use(p: &const u32) -> u32 { return *p; }
+    )";
+    auto reject = [&](const std::string &source, const char *message) {
+        mlir::MLIRContext context;
+        auto result = compile_source(prelude + source, "reject.gloin", context);
+        std::ostringstream errors;
+        result.diagnostics->render(errors);
+        EXPECT_FALSE(result.success());
+        EXPECT_NE(errors.str().find(message), std::string::npos) << errors.str();
+    };
+    reject("def deferred bad(p: &const u32) -> u32 { return *p; }", "borrowed storage");
+    reject("def deferred bad() -> u32 { return work(); }", "must be scheduled");
+    reject(R"(def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u32> {
+        def mut local: u32 = 4;
+        def p: &const u32 = &local;
+        def r: result<net.ReadChunk> = await net.read(k,d);
+        if r.erroneous { return r.error; }
+        return use(p);
+    })",
+           "live across await");
+    reject(R"(def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u32> {
+        def a: result<net.ReadChunk> = await net.read(k,d);
+        if a.erroneous { return a.error; }
+        def b: result<net.ReadChunk> = await net.read(k,d);
+        if b.erroneous { return b.error; } return 0;
+    })",
+           "one await in the entry block");
+    reject(R"(def deferred bad(k: net.ConnectionKey, d: u64) -> result<net.ReadChunk> {
+        return await net.read(k,d);
+    })",
+           "time.Deadline");
+    const std::string driver =
+        R"(def drive(a: &const task.Executor, b: &const task.Executor) -> u32 {
+        def r: result<task.Deferred<u32>> = schedule(a, work());
+        if r.erroneous { return 0; }
+        def h: task.Deferred<u32> = r.value;
+    )";
+    reject(driver + "return 0; }", "must be collected");
+    reject(driver + "def s: result<u32> = b.drive_and_join(h); if s.erroneous { return 0; } return "
+                    "s.value; }",
+           "scheduling executor");
+    reject(driver + R"(def x: result<u32> = a.drive_and_join(h);
+        if x.erroneous { return 0; }
+        def y: result<u32> = a.drive_and_join(h);
+        if y.erroneous { return 0; } return y.value; })",
+           "already been collected");
+}
