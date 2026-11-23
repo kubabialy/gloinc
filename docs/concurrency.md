@@ -274,6 +274,15 @@ both tasks, collects the marker, then collects the reader. The peer releases
 one byte only after the marker is collected. Withholding the byte exercises
 expiry and propagates the read error through the same single-result join.
 
+With a tests-enabled `build` directory, run the driver regression from the repository root with
+`ctest --test-dir build -R '^DeferredExecutionTest\.GloinDrivesReaderAndMarkerOnOneThread$' --output-on-failure`.
+It runs the same source in JIT, native `-O0` and native `-O2`.
+
+The bridge reserves a read reply of 296 bytes plus bookkeeping per configured
+slot on the supported 64-bit targets. The separate frame-byte budget covers
+the aligned argument, spill and completion storage. Admission briefly needs a
+second copy of the admitted frame while transferring it to the executor.
+
 The compiler accepts zero or one `await net.read(key, deadline)` in the entry
 block. It spills live native scalar values into the executor-owned frame and
 rejects borrows and other unsupported live values at the await. Branches after
