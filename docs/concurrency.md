@@ -289,14 +289,48 @@ rejects borrows and other unsupported live values at the await. Branches after
 resumption are supported. A Gloin driver must explicitly check admission and
 transfer each successful handle exactly once. `drive_and_join` consumes it on
 the same executor. The native driver supports one pending read per registered connection and polls all pending reads against their original deadlines.
-The remaining contract below includes planned source-level lifecycle and cancellation work.
+
+### Opening and closing an executor from Gloin
+
+Initialize a local with `task.Executor.closed()`, then call
+`owner.open(frames, frame_bytes, sockets)` and check its `result<void>`. Frames
+and frame bytes must be positive. A zero socket limit admits computation-only
+tasks. Opening allocates metadata proportional to the frame and socket limits.
+Keep the owner in that local until a successful `owner.close()`. A driver
+receives `&const task.Executor`. Copies of an open owner fail the runtime
+identity check, and only one Gloin-owned executor may be active on a thread.
+
+Use `listener.accept_on(exec)` on a listening IPv4 TCP socket. On success
+the executor owns the new connection and the caller receives a
+`net.ConnectionKey`. `WOULD_BLOCK` means the accept queue was empty or all
+connection slots were occupied. A full table leaves queued clients available
+for a later accept after a connection closes. Each key permits one pending read,
+so at most the smaller of the frame and socket limits can be waiting. Polling scans the
+bounded table, waits at most until the earliest deadline, and wakes the
+corresponding readers. A short read and EOF are successful read outcomes.
+
+Collect each handle, then check `key.close(exec)` for each connection and
+`owner.close()` for the executor. Closing a connection with a pending read
+returns `IN_PROGRESS`. Closing the executor with any admitted tasks or open
+connections also returns `IN_PROGRESS`. In either case the caller can drain and
+retry. Reusing a socket slot issues a fresh key.
+
+The [two-connection driver](../tests/fixtures/executor/two_connections.gloin)
+opens the listener, both clients and executor from Gloin. A queued marker lets
+it confirm that both reads are pending. It sends B, joins B, and only then
+sends A. Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
+
+### Remaining executor contract
+
+Cancellation, closing a socket to wake a pending read, and a separately
+configurable registration limit remain planned.
 
 The executor has one owner thread. At construction the caller supplies hard
 limits for live frames, total aligned frame bytes, sockets and registrations.
 Reserve space for a ready queue entry and terminal result for every admitted
 frame. Exceeding capacity is a checked failure before publishing work. V1
 allows one pending operation per task. Completed, uncollected frames still
-count. An executor cannot be copied or entered recursively.
+count. Opening binds the executor to one local on its owner thread. Recursive driving is rejected.
 
 `schedule` takes a direct deferred call. Ordinary value arguments follow the
 worker transfer rules. An executor-issued connection key is a special additional

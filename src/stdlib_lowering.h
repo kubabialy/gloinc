@@ -95,6 +95,14 @@ inline mlir::LLVM::LLVMFunctionType standard_runtime_type(mlir::MLIRContext &con
         return mlir::LLVM::LLVMFunctionType::get(i32, {pointer}, false);
     case StandardPrimitive::WorkerCapacity:
         return mlir::LLVM::LLVMFunctionType::get(i32, {}, false);
+    case StandardPrimitive::TaskOpen:
+        return mlir::LLVM::LLVMFunctionType::get(i32, {pointer, i16, i64, i16}, false);
+    case StandardPrimitive::TaskClose:
+        return mlir::LLVM::LLVMFunctionType::get(i32, {pointer}, false);
+    case StandardPrimitive::TaskAccept:
+        return mlir::LLVM::LLVMFunctionType::get(i32, {pointer, i32, pointer, pointer}, false);
+    case StandardPrimitive::TaskDisconnect:
+        return mlir::LLVM::LLVMFunctionType::get(i32, {pointer, i64}, false);
     case StandardPrimitive::TimeMonotonic:
         return mlir::LLVM::LLVMFunctionType::get(i32, {pointer, pointer}, false);
     case StandardPrimitive::RandomSplitMix64:

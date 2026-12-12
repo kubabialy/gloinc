@@ -240,6 +240,17 @@ ExecutionResult JitRunner::run(mlir::ModuleOp module, const std::vector<std::str
                                              llvm::JITSymbolFlags::Exported);
             symbols[mangle(gloin::tasks::collect_name)] = llvm::orc::ExecutorSymbolDef(
                 llvm::orc::ExecutorAddr::fromPtr(&gloin_task_join), llvm::JITSymbolFlags::Exported);
+            symbols[mangle("gloin_task_open")] = llvm::orc::ExecutorSymbolDef(
+                llvm::orc::ExecutorAddr::fromPtr(&gloin_task_open), llvm::JITSymbolFlags::Exported);
+            symbols[mangle("gloin_task_close")] =
+                llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&gloin_task_close),
+                                             llvm::JITSymbolFlags::Exported);
+            symbols[mangle("gloin_task_accept")] =
+                llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&gloin_task_accept),
+                                             llvm::JITSymbolFlags::Exported);
+            symbols[mangle("gloin_task_disconnect")] = llvm::orc::ExecutorSymbolDef(
+                llvm::orc::ExecutorAddr::fromPtr(&gloin_task_disconnect),
+                llvm::JITSymbolFlags::Exported);
             symbols[mangle("gloin_worker_capacity")] = llvm::orc::ExecutorSymbolDef(
                 llvm::orc::ExecutorAddr::fromPtr(&gloin_worker_capacity), llvm::JITSymbolFlags::Exported);
             symbols[mangle(gloin::workers::launch_name)] = llvm::orc::ExecutorSymbolDef(

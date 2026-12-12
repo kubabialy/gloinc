@@ -2,6 +2,7 @@
 // readiness waits, which have explicit timeouts. See docs/networking.md.
 // For byte-exact IPv4/TCP/UDP packet codecs, use @packet; socket addresses below
 // are numeric endpoints adapted to the OS ABI, not serialized packet headers.
+import "@task";
 import "@arena";
 import "@status";
 import "@strings";
@@ -166,6 +167,18 @@ def pub struct Socket {
             host: host,
             port: port
         };
+    }
+
+    // Accept directly into an executor slot. WOULD_BLOCK leaves the listener
+    // intact when its backlog is empty or the connection table is full.
+    def pub accept_on(self: &Socket, exec: &const task.Executor) -> result<ConnectionKey> {
+        def mut key: u64 = 0;
+        def mut os: i32  = 0;
+        def code: i32    = __task_accept(exec, self.descriptor(), &key, &os);
+
+        if code != status.OK { return error("executor accept failed", code, os); }
+
+        return ConnectionKey { identity: key };
     }
 
     // available=false means retry after readable readiness. On success the
@@ -1004,6 +1017,14 @@ def pub struct PacketDevice {
 // An executor-issued connection identity, valid only on the issuing executor.
 def pub struct ConnectionKey {
     def identity: u64,
+
+    def pub close(self: &const ConnectionKey, exec: &const task.Executor) -> result<void> {
+        def code: i32 = __task_disconnect(exec, self.identity);
+        if code != status.OK { return error("cannot close executor connection", code, 0); }
+
+        return;
+    }
+
 }
 
 // A single bounded read. Zero count means EOF. Bytes after count are zero.

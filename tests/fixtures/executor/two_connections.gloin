@@ -1,0 +1,197 @@
+import "@arena";
+import "@net";
+import "@status";
+import "@task";
+import "@time";
+
+def deferred first_byte(key: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
+    def read: result<net.ReadChunk> = await net.read(key, deadline);
+    if read.erroneous { return read.error; }
+    if read.value.count == 0 { return error("unexpected EOF"); }
+
+    return read.value.bytes[0];
+}
+
+def deferred marker() -> i32 { return 7; }
+
+def send_byte(peer: &net.Socket, value: u8) -> bool {
+    def bytes: [u8; 1]                    = {value};
+    def written: result<net.WriteOutcome> = peer.write(bytes[..]);
+
+    if written.erroneous { return false; }
+
+    return written.value.count == 1;
+}
+
+// FIFO order puts the marker behind both readers. Neither peer has sent yet.
+def parked(exec: &const task.Executor, a: net.ConnectionKey, b: net.ConnectionKey) -> bool {
+    def started: result<task.Deferred<i32>> = schedule(exec, marker());
+    if started.erroneous { return false; }
+
+    def h: task.Deferred<i32> = started.value;
+    def done: result<i32>     = exec.drive_and_join(h);
+
+    if done.erroneous { return false; }
+    if done.value != 7 { return false; }
+
+    def left: result<void> = a.close(exec);
+    if !left.erroneous { return false; }
+    if left.error.code != status.IN_PROGRESS { return false; }
+
+    def right: result<void> = b.close(exec);
+    if !right.erroneous { return false; }
+
+    return right.error.code == status.IN_PROGRESS;
+}
+
+def exchange(exec: &const task.Executor, a: net.ConnectionKey, b: net.ConnectionKey,
+    left: &net.Socket, right: &net.Socket, deadline: time.Deadline) -> i32 {
+    def one: result<task.Deferred<u8>> = schedule(exec, first_byte(a, deadline));
+    if one.erroneous { return 21; }
+
+    def first: task.Deferred<u8>       = one.value;
+    def two: result<task.Deferred<u8>> = schedule(exec, first_byte(b, deadline));
+
+    if two.erroneous {
+        def drained: result<u8> = exec.drive_and_join(first);
+        if drained.erroneous { return 22; }
+
+        return 23;
+    }
+
+    def second: task.Deferred<u8> = two.value;
+    def waiting: bool             = parked(exec, a, b);
+    def sent_b: bool              = send_byte(right, 66);
+    def got_b: result<u8>         = exec.drive_and_join(second);
+
+    def mut matched_b: bool = false;
+    if !got_b.erroneous { matched_b = got_b.value == 66; }
+
+    // Writing A only after B was collected rules out serial progress on A first.
+    def sent_a: bool      = send_byte(left, 65);
+    def got_a: result<u8> = exec.drive_and_join(first);
+
+    if got_a.erroneous { return 25; }
+    if !waiting || !sent_a || !sent_b { return 26; }
+    if got_a.value != 65 || !matched_b { return 27; }
+
+    return 0;
+}
+
+def connect_client(peer: &net.Socket, address: net.Address) -> bool {
+    def started: result<bool> = peer.connect(address);
+    if started.erroneous { return false; }
+    if started.value { return true; }
+
+    def ready: result<i32> = peer.wait(net.WRITABLE, 2000);
+    if ready.erroneous { return false; }
+    if ready.value == 0 { return false; }
+
+    def done: result<bool> = peer.finish_connect();
+    if done.erroneous { return false; }
+
+    return done.value;
+}
+
+def accept_client(listener: &net.Socket, exec: &const task.Executor) -> result<net.ConnectionKey> {
+    def ready: result<i32> = listener.wait(net.READABLE, 2000);
+    if ready.erroneous { return ready.error; }
+    if ready.value == 0 { return error("listener timed out"); }
+
+    def accepted: result<net.ConnectionKey> = listener.accept_on(exec);
+    if accepted.erroneous { return accepted.error; }
+
+    return accepted.value;
+}
+
+def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, right: &net.Socket) -> i32 {
+    def bound: result<void> = listener.bind(net.Address.loopback(0));
+    if bound.erroneous { return 10; }
+
+    def listening: result<void> = listener.listen(2);
+    if listening.erroneous { return 11; }
+
+    def address: result<net.Address> = listener.local_address();
+    if address.erroneous { return 12; }
+    if !connect_client(left, address.value) || !connect_client(right, address.value) { return 13; }
+
+    def now: result<time.Instant> = time.monotonic_now();
+    if now.erroneous { return 14; }
+
+    def until: result<time.Deadline> = time.Deadline.after(now.value, time.Duration { nanoseconds: 2000000000 });
+    if until.erroneous { return 15; }
+
+    def l: result<net.ConnectionKey> = accept_client(listener, exec);
+    if l.erroneous { return 16; }
+
+    def a: net.ConnectionKey         = l.value;
+    def r: result<net.ConnectionKey> = accept_client(listener, exec);
+
+    if r.erroneous {
+        def closed: result<void> = a.close(exec);
+        if closed.erroneous { return 17; }
+
+        return 18;
+    }
+
+    def b: net.ConnectionKey   = r.value;
+    def code: i32              = exchange(exec, a, b, left, right, until.value);
+    def closed_b: result<void> = b.close(exec);
+    def mut failed_b: bool     = false;
+
+    if closed_b.erroneous { failed_b = true; }
+
+    def closed_a: result<void> = a.close(exec);
+    if closed_a.erroneous { return 19; }
+
+    if failed_b { return 20; }
+
+    return code;
+}
+
+def close_socket(peer: &net.Socket) -> void {
+    def closed: result<void> = peer.close();
+    if closed.erroneous { return; }
+}
+
+def main() -> i32 {
+    def mut memory: arena.GeneralArena = arena.GeneralArena.create();
+    defer memory.free();
+
+    def s: result<net.Socket> = net.Socket.open(&memory);
+    if s.erroneous { return 1; }
+
+    def mut listener: net.Socket = s.value;
+    defer close_socket(&listener);
+
+    def l: result<net.Socket> = net.Socket.open(&memory);
+    if l.erroneous { return 2; }
+
+    def mut left: net.Socket = l.value;
+    defer close_socket(&left);
+
+    def r: result<net.Socket> = net.Socket.open(&memory);
+    if r.erroneous { return 3; }
+
+    def mut right: net.Socket = r.value;
+    defer close_socket(&right);
+
+    def mut owner: task.Executor = task.Executor.closed();
+    def opened: result<void>     = owner.open(3, 1024, 2);
+
+    if opened.erroneous { return 4; }
+
+    def mut copy: task.Executor = owner;
+    def wrong: result<void>     = copy.close();
+    def mut rejected: bool      = false;
+
+    if wrong.erroneous { rejected = wrong.error.code == status.INVALID; }
+
+    def code: i32            = serve(&owner, &listener, &left, &right);
+    def closed: result<void> = owner.close();
+
+    if closed.erroneous { return 5; }
+    if !rejected { return 6; }
+
+    return code;
+}

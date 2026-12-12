@@ -129,3 +129,16 @@ TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
         if y.erroneous { return 0; } return y.value; })",
            "already been collected");
 }
+
+TEST_F(DeferredExecutionTest, GloinOwnsTwoConnectionsAndCollectsReadyReaderFirst) {
+    const auto source =
+        std::string(gloin_test::core_fixtures) + "/../executor/two_connections.gloin";
+    expect_run(invoke({"--jit", source}), 0);
+    for (const auto *opt : {"-O0", "-O2"}) {
+        const auto binary = directory + "/two-connections";
+        const auto built = invoke_raw({opt, "-o", binary, source});
+        ASSERT_EQ(built.status, 0) << built.err;
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(binary, {binary}, std::nullopt, {}, timeout_seconds),
+                  0);
+    }
+}
