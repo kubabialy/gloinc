@@ -222,7 +222,8 @@ TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRe
     gloin_task_schedule(&a, &copied, reader, &key, sizeof(key), sizeof(int), sizeof(int));
     ASSERT_TRUE(a.failed);
     EXPECT_EQ(a.code, GLOIN_STD_INVALID);
-    gloin_task_schedule(&a, driver.reference(), reader, &key, sizeof(key), sizeof(int), sizeof(int));
+    gloin_task_schedule(&a, driver.reference(), reader, &key, sizeof(key), sizeof(int),
+                        sizeof(int));
     gloin_task_schedule(&b, driver.reference(), marker_step, nullptr, 0, 0, sizeof(int));
     ASSERT_FALSE(a.failed);
     ASSERT_FALSE(b.failed);
@@ -233,4 +234,48 @@ TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRe
     ASSERT_EQ(send(peer.sockets[1], &byte, 1, 0), 1);
     gloin_task_join(driver.reference(), a.handle, &value, sizeof(value));
     EXPECT_EQ(value, 42);
+}
+
+TEST(ExecutorRuntimeTest, ReadsRemainIndependentAcrossConnectionSlots) {
+    Peer first, second;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, first.sockets), 0);
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, second.sockets), 0);
+    Driver driver(Driver::Limits{3, 512, 2});
+    uint64_t a = 0, b = 0, extra = 0;
+    ASSERT_EQ(driver.attach(std::exchange(first.sockets[0], -1), a), GLOIN_STD_OK);
+    ASSERT_EQ(driver.attach(std::exchange(second.sockets[0], -1), b), GLOIN_STD_OK);
+    EXPECT_EQ(driver.attach(first.sockets[1], extra), GLOIN_STD_WOULD_BLOCK);
+    auto step = [](const void *args, void *result, void *, ReadRequest *req,
+                   const ReadReply *reply) -> int32_t {
+        if (!reply) {
+            *req = {*static_cast<const uint64_t *>(args), 0, UINT64_MAX};
+            return 1;
+        }
+        *static_cast<int *>(result) = reply->failed ? -reply->code : reply->value.bytes[0];
+        return 0;
+    };
+    gloin::workers::Launch left{}, right{}, duplicate{};
+    driver.schedule(&left, step, &a, sizeof(a), 0, sizeof(int));
+    driver.schedule(&right, step, &b, sizeof(b), 0, sizeof(int));
+    driver.schedule(&duplicate, step, &a, sizeof(a), 0, sizeof(int));
+    ASSERT_FALSE(left.failed || right.failed || duplicate.failed);
+    int value;
+    driver.join(duplicate.handle, &value, sizeof(value));
+    EXPECT_EQ(value, -GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(driver.close_connection(b), GLOIN_STD_IN_PROGRESS);
+    ASSERT_EQ(send(second.sockets[1], "B", 1, 0), 1);
+    driver.join(right.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 'B');
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(driver.close_connection(b), GLOIN_STD_OK);
+    ASSERT_EQ(send(first.sockets[1], "A", 1, 0), 1);
+    driver.join(left.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 'A');
+    ASSERT_EQ(driver.attach(std::exchange(second.sockets[1], -1), extra), GLOIN_STD_OK);
+    EXPECT_NE(extra, b);
+    EXPECT_EQ(driver.close_connection(b), GLOIN_STD_CLOSED);
+    EXPECT_EQ(driver.close_connection(extra), GLOIN_STD_OK);
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_OK);
+    EXPECT_TRUE(driver.empty());
 }

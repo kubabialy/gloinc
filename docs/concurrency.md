@@ -288,8 +288,8 @@ block. It spills live native scalar values into the executor-owned frame and
 rejects borrows and other unsupported live values at the await. Branches after
 resumption are supported. A Gloin driver must explicitly check admission and
 transfer each successful handle exactly once. `drive_and_join` consumes it on
-the same executor. The current bridge supports one pending read per executor.
-The remaining contract below includes planned socket-table and cancellation work.
+the same executor. The native driver supports one pending read per registered connection and polls all pending reads against their original deadlines.
+The remaining contract below includes planned source-level lifecycle and cancellation work.
 
 The executor has one owner thread. At construction the caller supplies hard
 limits for live frames, total aligned frame bytes, sockets and registrations.
