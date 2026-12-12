@@ -18,6 +18,7 @@
 #include "llvm/Support/Program.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetMachine.h"
+#include <cstdlib>
 #include <unistd.h>
 
 namespace {
@@ -47,6 +48,30 @@ llvm::InlineAdvisor *bounded_inliner(llvm::Module &module,
 void error(Diagnostics &diagnostics, const std::string &message) {
     diagnostics.error(DiagnosticStage::Execution, {}, message);
 }
+
+#if defined(__APPLE__) && defined(__aarch64__)
+std::optional<llvm::VersionTuple> macos_deployment_target() {
+    const char *setting = std::getenv("MACOSX_DEPLOYMENT_TARGET");
+    if (!setting || !*setting) {
+        constexpr unsigned minimum = __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__;
+        return llvm::VersionTuple(minimum / 10000, minimum / 100 % 100, minimum % 100);
+    }
+
+    // LC_BUILD_VERSION encodes the minimum as 16:8:8 bits. Parse before
+    // narrowing so an oversized component cannot wrap to an older target.
+    llvm::SmallVector<llvm::StringRef, 3> components;
+    llvm::StringRef(setting).split(components, '.', 3);
+    unsigned version[3]{};
+    if (components.size() > 3)
+        return std::nullopt;
+    for (size_t i = 0; i < components.size(); ++i)
+        if (components[i].getAsInteger(10, version[i]) || version[i] > (i == 0 ? 65535u : 255u))
+            return std::nullopt;
+    if (version[0] < 11)
+        return std::nullopt;
+    return llvm::VersionTuple(version[0], version[1], version[2]);
+}
+#endif
 
 bool add_native_entry(llvm::Module &module, Diagnostics &diagnostics) {
     if (module.getFunction("gloin_process_arguments_push") ||
@@ -120,7 +145,15 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
         error(diagnostics, llvm::toString(builder.takeError()));
         return false;
     }
-#if defined(__linux__)
+#if defined(__APPLE__)
+    const auto minimum = macos_deployment_target();
+    if (!minimum) {
+        error(diagnostics, "Invalid MACOSX_DEPLOYMENT_TARGET for Apple Silicon macOS");
+        return false;
+    }
+    const auto deployment_version = minimum->getAsString();
+    builder->getTargetTriple().setOSName("macosx" + deployment_version);
+#elif defined(__linux__)
     // Linux toolchains link PIE executables by default. The emitted object must
     // also work when users link --emit-object with their ordinary compiler.
     builder->setRelocationModel(llvm::Reloc::PIC_);
@@ -256,6 +289,8 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
     args.push_back(ssl_arg);
     args.push_back(crypto_arg);
 #if defined(__APPLE__)
+    const std::string deployment_arg = "-mmacosx-version-min=" + deployment_version;
+    args.push_back(deployment_arg);
     // Ordinary programs do not need a TLS runtime dependency. Keep OpenSSL
     // only when the static TLS runtime object is actually pulled into the link.
     args.push_back("-Wl,-dead_strip_dylibs");

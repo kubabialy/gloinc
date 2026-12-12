@@ -5,6 +5,10 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "support/cli_fixture.h"
+#if defined(__APPLE__) && defined(__aarch64__)
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/Object/MachO.h"
+#endif
 #include <future>
 #include <set>
 
@@ -63,6 +67,56 @@ class CliTest : public gloin_test::CliFixture {
     }
 };
 } // namespace
+
+#if defined(__APPLE__) && defined(__aarch64__)
+TEST_F(CliTest, MacOSObjectAndExecutableRecordTheSelectedMinimum) {
+    constexpr char variable[] = "MACOSX_DEPLOYMENT_TARGET";
+    const char *inherited = std::getenv(variable);
+    const std::optional<std::string> original = inherited ? std::optional<std::string>(inherited)
+                                                          : std::nullopt;
+    auto restore = llvm::make_scope_exit([&] {
+        if (original)
+            setenv(variable, original->c_str(), 1);
+        else
+            unsetenv(variable);
+    });
+    const auto file = source("def main() -> i32 { return 42; }");
+    constexpr unsigned baseline = __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__;
+    constexpr unsigned major = baseline / 10000, minor = baseline / 100 % 100;
+    for (bool override_target : {false, true}) {
+        unsigned patch = baseline % 100 + (override_target ? 1 : 0);
+        const auto version = std::to_string(major) + "." + std::to_string(minor) + "." +
+                             std::to_string(patch);
+        SCOPED_TRACE(version);
+        ASSERT_EQ(override_target ? setenv(variable, version.c_str(), 1) : unsetenv(variable), 0);
+        for (const char *mode : {"--emit-object", "--emit-exe"}) {
+            const auto output = directory + "/native";
+            expect_success(invoke_raw({"-O2", mode, "-o", output, file}), "");
+            auto binary = llvm::object::ObjectFile::createObjectFile(output);
+            ASSERT_TRUE(static_cast<bool>(binary)) << llvm::toString(binary.takeError());
+            auto *macho = llvm::dyn_cast<llvm::object::MachOObjectFile>(binary->getBinary());
+            ASSERT_NE(macho, nullptr);
+            unsigned matches = 0;
+            for (const auto &command : macho->load_commands()) {
+                if (command.C.cmd != llvm::MachO::LC_BUILD_VERSION)
+                    continue;
+                const auto build = macho->getBuildVersionLoadCommand(command);
+                EXPECT_EQ(build.platform, llvm::MachO::PLATFORM_MACOS);
+                EXPECT_EQ(build.minos, (major << 16) | (minor << 8) | patch);
+                ++matches;
+            }
+            EXPECT_EQ(matches, 1u);
+        }
+    }
+    const auto output = source("keep existing output", "previous");
+    for (const char *bad : {"macOS", "10.15", "15.256", "15..1", "15.0.0.1", "65536"}) {
+        ASSERT_EQ(setenv(variable, bad, 1), 0);
+        expect_error(invoke_raw({"--emit-object", "-o", output, file}), 1,
+                     "Invalid MACOSX_DEPLOYMENT_TARGET");
+        EXPECT_EQ(read(output), "keep existing output");
+    }
+}
+#endif
 
 TEST_F(CliTest, CompilationTimingsPreserveInspectionOutputAndReportBoundaries) {
     const auto file = source("def helper(value: i32) -> i32 { return value + 2; } "
