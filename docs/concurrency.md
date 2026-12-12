@@ -283,10 +283,13 @@ slot on the supported 64-bit targets. The separate frame-byte budget covers
 the aligned argument, spill and completion storage. Admission briefly needs a
 second copy of the admitted frame while transferring it to the executor.
 
-The compiler accepts zero or one `await net.read(key, deadline)` in the entry
-block. It spills live native scalar values into the executor-owned frame and
-rejects borrows and other unsupported live values at the await. Branches after
-resumption are supported. A Gloin driver must explicitly check admission and
+A deferred function supports one lexical `await net.read(key, deadline)`. A loop
+can execute that same await repeatedly. Each read gets a fresh chunk. An
+immediately available reply queues the continuation at the FIFO tail so other
+ready tasks can run. Immutable transfer-safe arguments live in the captured
+argument record. The compiler reserves aligned frame storage for live native
+scalars and private, transfer-safe locals in the loop. Escaping local addresses
+and borrowed values live across the await are rejected. A Gloin driver must explicitly check admission and
 transfer each successful handle exactly once. `drive_and_join` consumes it on
 the same executor. The native driver supports one pending read per registered connection and polls all pending reads against their original deadlines.
 

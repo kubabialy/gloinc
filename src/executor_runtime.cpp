@@ -97,8 +97,11 @@ int32_t Executor::drive_one() {
     driving = true;
     slot.state = State::running;
     Wake key{{this, index, slot.generation}, ++slot.operation};
-    slot.step = slot.step(slot.frame.get(), key).resume;
+    auto next = slot.step(slot.frame.get(), key);
+    slot.step = next.resume;
     slot.state = slot.step ? State::pending : State::complete;
+    if (next.ready && slot.step)
+        enqueue(index);
     driving = false;
     return GLOIN_STD_OK;
 }

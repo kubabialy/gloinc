@@ -108,11 +108,22 @@ TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
         def b: result<net.ReadChunk> = await net.read(k,d);
         if b.erroneous { return b.error; } return 0;
     })",
-           "one await in the entry block");
+           "one lexical await");
     reject(R"(def deferred bad(k: net.ConnectionKey, d: u64) -> result<net.ReadChunk> {
         return await net.read(k,d);
     })",
            "time.Deadline");
+    reject(R"(def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u32> {
+        def mut local: u32 = 4;
+        def p: &const u32 = &local;
+        while local > 0 {
+            def r: result<net.ReadChunk> = await net.read(k,d);
+            if r.erroneous { return r.error; }
+            local = use(p) - 1;
+        }
+        return local;
+    })",
+           "live across await");
     const std::string driver =
         R"(def drive(a: &const task.Executor, b: &const task.Executor) -> u32 {
         def r: result<task.Deferred<u32>> = schedule(a, work());
