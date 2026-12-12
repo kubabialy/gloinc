@@ -8,6 +8,7 @@ std::optional<ValueType> Sema::value_type(const std::shared_ptr<Type> &type) con
         return std::nullopt;
     if (auto *handle = dynamic_cast<const ThreadHandleType *>(type.get())) {
         ValueType result;
+        result.deferred_handle = handle->deferred;
         result.thread_payload = std::make_shared<ValueType>(value_type(handle->payload).value());
         return result;
     }

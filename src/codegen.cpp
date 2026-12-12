@@ -311,6 +311,8 @@ mlir::func::FuncOp CodeGen::declare_function(const FunctionDefinition *func_def)
     }
     auto funcOp = builder.create<mlir::func::FuncOp>(location(), emitted_name, funcType);
     if (checked_data) {
+        if (checked_data->deferred_functions.contains(checked_binding(func_def->name.get())))
+            funcOp->setAttr("gloin.deferred", builder.getUnitAttr());
         if (checked_data->spawnable_functions.contains(checked_binding(func_def->name.get())))
             funcOp->setAttr("gloin.spawnable", builder.getUnitAttr());
         funcOp->setAttr("gloin.layout_inputs", builder.getArrayAttr(layoutInputs));
@@ -1067,6 +1069,25 @@ mlir::Value CodeGen::gen_expression_impl(const Expression *expr) {
         }
         return current;
     } else if (auto *call = dynamic_cast<const CallExpression *>(expr)) {
+        if (checked_data && checked_data->schedules.contains(call)) {
+            auto exec = gen_expression(call->arguments[0].get());
+            const auto &body = static_cast<const CallExpression &>(*call->arguments[1]);
+            llvm::SmallVector<mlir::Value> values;
+            for (const auto &arg : body.arguments)
+                values.push_back(gen_expression(arg.get()));
+            auto target = checked_functions.at(checked_data->schedules.at(call));
+            return builder.create<gloin::ScheduleOp>(
+                location(), source_type(checked_data->types.at(call)), exec,
+                mlir::FlatSymbolRefAttr::get(target), values);
+        }
+        if (checked_data && checked_data->collections.contains(call)) {
+            auto &member = static_cast<const MemberAccessExpression &>(*call->function);
+            auto exec = gen_expression(member.left.get());
+            auto task = gen_expression(call->arguments[0].get());
+            return builder.create<gloin::CollectOp>(location(),
+                                                    source_type(checked_data->types.at(call)), exec,
+                                                    task, mlir::TypeAttr::get(checked_type(call)));
+        }
         if (checked_data && checked_data->worker_slot_joins.contains(call)) {
             auto index = checked_data->worker_slot_joins.at(call);
             auto slots = gen_expression(index->left.get());
@@ -1344,6 +1365,15 @@ mlir::Value CodeGen::gen_expression_impl(const Expression *expr) {
             return callOp.getResult();
         }
     } else if (auto *awaitExpr = dynamic_cast<const AwaitExpression *>(expr)) {
+        if (checked_data) {
+            if (!checked_data->read_awaits.contains(awaitExpr))
+                fail("missing checked await");
+            const auto &read = static_cast<const CallExpression &>(*awaitExpr->expr);
+            auto connection = gen_expression(read.arguments[0].get());
+            auto deadline = gen_expression(read.arguments[1].get());
+            return builder.create<gloin::AwaitReadOp>(
+                location(), source_type(checked_data->types.at(expr)), connection, deadline);
+        }
         auto handle = gen_layout_expression(awaitExpr->expr.get());
         if (!handle)
             fail("Unsupported expression or unresolved value in code generation");
@@ -1965,6 +1995,8 @@ gloin::GloinIntegerType CodeGen::integer_type(CoreType type) {
 }
 
 mlir::Type CodeGen::source_type(ValueType value_type) {
+    if (value_type.deferred_handle)
+        return gloin::GloinDeferredType::get(&context, source_type(*value_type.thread_payload));
     if (value_type.thread_payload)
         return gloin::GloinSpawnType::get(&context, source_type(*value_type.thread_payload));
     if (value_type.is_pointer()) {

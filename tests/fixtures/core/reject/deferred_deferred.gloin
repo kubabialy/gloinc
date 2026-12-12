@@ -2,5 +2,7 @@ def deferred helper() -> void {
 }
 
 def main() -> i32 {
+    helper();
+
     return 42;
 }

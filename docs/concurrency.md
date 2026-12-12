@@ -11,7 +11,7 @@ and native builds. A successful spawn creates a joinable OS thread. The verifier
 branches and loops. Every returning success path must transfer the handle once
 and join it once. A worker returning `result<u32>` gives the caller one
 `result<u32>` at join. Local fixed arrays can transfer and join handles at constant indices or in
-counted loops. Generic worker entries and executor scheduling remain under development.
+counted loops. The embedded executor also supports checked scheduling and one suspension point per deferred entry.
 [Roadmap](roadmap-0.4.0.md#milestone-1--freeze-the-concurrency-contract-spec-040)
 
 ## Who runs a call?
@@ -29,13 +29,10 @@ entry points. A spawnable function may also be called synchronously. A deferred
 entry requires explicit scheduling. A successful schedule returns a checked
 `task.Deferred<U>` handle tied to that executor. Worker and deferred handles
 are distinct even when their declared return type U matches. Both launches name a free function
-with a resolved signature. Closures, implicit receivers, method launches,
-nested launches and cross-executor joins are outside the proposed subset.
-`schedule` is contextual in the scheduling expression and library names
-remain qualified. Existing synchronous identifiers must be inventoried before
-parser changes. The proposal omits `force_join` and reserves ordinary `defer`
-for cleanup. Existing code already uses qualified names such as `fs.join`.
-The proposed join spelling is a handle method and needs no reserved word.
+with a resolved signature. Gloin checks the executor identity and follows each
+handle to its consuming collection. `schedule` is contextual, so an existing
+function named `schedule` keeps its meaning. Worker collection uses
+`worker.join()` and deferred collection uses `exec.drive_and_join(task)`.
 
 ## The spawnable guarantee
 
@@ -248,6 +245,52 @@ executable retains its loops and uses one pointer-sized stack slot per element.
 
 ## Executor frames and bounded I/O
 
+The first SPEC-042 increment implements the internal executor in
+[`executor_runtime.h`](../src/executor_runtime.h). Its owner sets the frame
+count and aligned byte budget at construction. Scheduling copies a frame and
+queues its entry point. One call to `drive_one` dispatches the oldest ready
+continuation. A step that suspends returns its next entry point to the executor.
+Its frame, including live locals, stays in place. A matching wake queues it at
+the tail. A completed frame retains its slot and bytes until collection copies
+the result and releases the frame.
+
+The runtime preallocates slot and FIFO metadata proportional to the frame
+count. Admission scans the slots and allocates the frame rounded up to
+`alignof(std::max_align_t)`, with one alignment unit for an empty frame.
+This increment supports trivially copyable frames up to that alignment. The
+result occupies a compiler-sized slot within the frame. Dispatch and wake take constant time
+apart from the task's own work. Each turn supplies a wake key scoped to the
+executor, slot generation and operation. Only the owner may deliver it, after
+the step has returned. A duplicate or late notification cannot queue the task
+again. Keys expire at executor destruction.
+
+The [runtime test](../tests/runtime/executor_test.cpp) schedules a reader and a
+marker. A nonblocking socket read would block, the marker finishes, and only
+then does the peer send a byte. All three dispatches record the driver thread
+identity. The [Gloin driver and task bodies](../tests/fixtures/executor/driver.gloin)
+exercise the same ordering through checked source. A native embedder lends the
+driver an executor and a connection key for one owned stream. Gloin schedules
+both tasks, collects the marker, then collects the reader. The peer releases
+one byte only after the marker is collected. Withholding the byte exercises
+expiry and propagates the read error through the same single-result join.
+
+With a tests-enabled `build` directory, run the driver regression from the repository root with
+`ctest --test-dir build -R '^DeferredExecutionTest\.GloinDrivesReaderAndMarkerOnOneThread$' --output-on-failure`.
+It runs the same source in JIT, native `-O0` and native `-O2`.
+
+The bridge reserves a read reply of 296 bytes plus bookkeeping per configured
+slot on the supported 64-bit targets. The separate frame-byte budget covers
+the aligned argument, spill and completion storage. Admission briefly needs a
+second copy of the admitted frame while transferring it to the executor.
+
+The compiler accepts zero or one `await net.read(key, deadline)` in the entry
+block. It spills live native scalar values into the executor-owned frame and
+rejects borrows and other unsupported live values at the await. Branches after
+resumption are supported. A Gloin driver must explicitly check admission and
+transfer each successful handle exactly once. `drive_and_join` consumes it on
+the same executor. The current bridge supports one pending read per executor.
+The remaining contract below includes planned socket-table and cancellation work.
+
 The executor has one owner thread. At construction the caller supplies hard
 limits for live frames, total aligned frame bytes, sockets and registrations.
 Reserve space for a ready queue entry and terminal result for every admitted
@@ -263,7 +306,7 @@ socket only on its owner thread. Existing freely copied `net.Socket` values
 cannot be adopted safely. Reject a second simultaneous read on one socket with
 `status.IN_PROGRESS` before consuming any data.
 
-The first read returns `result<net.ReadChunk>`. This proposed value contains a
+The first read returns `result<net.ReadChunk>`. This value contains a
 count and a fixed array of 256 initialized bytes. A positive count is one read,
 possibly short. Zero means EOF. Bytes beyond the count are zero. The executor
 retains the frame and buffer until the registration ends. The caller may keep
@@ -272,7 +315,7 @@ copy of up to 256 payload bytes but would pin its slot and require a separate
 release protocol. The fixed value bounds both retention and copying.
 
 ```gloin
-// Proposed source. The connection key and deadline belong to this executor's domain.
+// The connection key and deadline belong to this executor's domain.
 def deferred first_byte(c: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
     def read: result<net.ReadChunk> = await net.read(c, deadline);
     if read.erroneous { return read.error; }
@@ -288,8 +331,8 @@ Neither body runs during scheduling. The owner's `exec.drive_and_join(b)` drives
 the shared ready queue. A tries one read, sees would-block, saves its continuation
 and relinquishes the thread. B runs and yields 7 to the driver. The test peer
 then sends one byte. `exec.drive_and_join(a)` polls, resumes A, collects the
-byte and releases its frame. Executor collection is also proposed to return
-one result. The driver closes the socket and shuts down the
+byte and releases its frame. Collection returns one result. The embedder currently
+owns socket shutdown. In the planned Gloin-owned lifecycle the driver closes the socket and shuts down the
 empty executor. If scheduling A fails, close the socket and shut down. If B
 fails to schedule, cancel and collect A first. If B's collection fails, A still
 needs collection. If A's read fails, its collection releases the frame with the

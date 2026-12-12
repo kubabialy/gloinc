@@ -198,9 +198,30 @@ std::shared_ptr<Type> Sema::check_method_call(const CallExpression *call, bool &
     }
     if (auto *id = dynamic_cast<const Identifier *>(member->left.get())) {
         auto *binding = current_scope->resolve(id->value);
+        if (binding && name->value == "drive_and_join" && executor_ref(binding->type)) {
+            handled = true;
+            auto *owner = call->arguments.size() == 1
+                              ? dynamic_cast<const Identifier *>(call->arguments[0].get())
+                              : nullptr;
+            auto *symbol = owner ? current_scope->resolve(owner->value) : nullptr;
+            auto *handle = symbol ? dynamic_cast<ThreadHandleType *>(symbol->type.get()) : nullptr;
+            if (!handle || !handle->deferred || !check_expression(id)) {
+                log_error("drive_and_join requires a named deferred handle");
+                return nullptr;
+            }
+            worker_owner_uses.insert(owner);
+            if (!check_expression(owner))
+                return nullptr;
+            recording->collections.insert(call);
+            return std::make_shared<ResultType>(handle->payload);
+        }
         if (auto *handle =
                 binding ? dynamic_cast<ThreadHandleType *>(binding->type.get()) : nullptr) {
             handled = true;
+            if (handle->deferred) {
+                log_error("collect a deferred handle with exec.drive_and_join(handle)");
+                return nullptr;
+            }
             if (name->value != "join" || !call->arguments.empty()) {
                 log_error("Thread handles support only join() on the owner");
                 return nullptr;

@@ -217,7 +217,11 @@ TEST(DiagnosticsTest, GeneratedExpressionUsesItsOwnSourceLocation) {
 
 TEST(DiagnosticsTest, ReservedLegacyTokensDoNotActivateParserExtensions) {
     mlir::MLIRContext context;
-    for (std::string expression : {"await work()", "fn", "match", "'a'", "string"}) {
+    auto misplaced =
+        compile_source("def main() -> i32 { return await work(); }", "await.gloin", context);
+    EXPECT_EQ(misplaced.failed_stage, DiagnosticStage::Semantic);
+    EXPECT_FALSE(misplaced.module);
+    for (std::string expression : {"fn", "match", "'a'", "string"}) {
         auto result = compile_source("def main() -> i32 { return " + expression + "; }",
                                      "reserved.gloin", context);
         EXPECT_FALSE(result.success()) << expression;

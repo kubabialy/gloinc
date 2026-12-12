@@ -2,6 +2,7 @@
 #include "dialect/GloinDialect.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "target_layout.h"
+#include "task_lowering_utils.h"
 #include <cstddef>
 
 using namespace mlir;
@@ -19,6 +20,7 @@ LLVM::LLVMFunctionType gloin::workers::runtime_type(MLIRContext *context, String
 namespace {
 using namespace gloin;
 using namespace gloin::workers;
+using namespace gloin::task_lowering;
 
 LLVM::LLVMFuncOp declare_runtime(ModuleOp module, StringRef name) {
     OpBuilder b(module.getContext());
@@ -34,31 +36,6 @@ LLVM::LLVMFuncOp declare_runtime(ModuleOp module, StringRef name) {
         return {};
     }
     return b.create<LLVM::LLVMFuncOp>(module.getLoc(), name, type);
-}
-
-Value integer(OpBuilder &b, Location loc, uint64_t n) {
-    return b.create<LLVM::ConstantOp>(loc, b.getI64Type(), b.getI64IntegerAttr(n));
-}
-
-// The caller needs these slots only during the runtime call. Put them in the
-// entry block so repeated launches in a loop use a constant amount of stack.
-Value slot(OpBuilder &b, Operation *use, Type type) {
-    OpBuilder::InsertionGuard guard(b);
-    b.setInsertionPointToStart(&use->getParentOfType<func::FuncOp>().getBody().front());
-    return b.create<LLVM::AllocaOp>(use->getLoc(), LLVM::LLVMPointerType::get(b.getContext()), type,
-                                    integer(b, use->getLoc(), 1), 0);
-}
-
-Value as_layout(OpBuilder &b, Location loc, Value value, Type layout) {
-    if (value.getType() == layout)
-        return value;
-    return b.create<ToLayoutOp>(loc, layout, value);
-}
-
-Value as_source(OpBuilder &b, Location loc, Value value, Type source) {
-    if (value.getType() == source)
-        return value;
-    return b.create<FromLayoutOp>(loc, source, value);
 }
 
 struct Adapter {

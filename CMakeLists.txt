@@ -89,8 +89,8 @@ add_public_tablegen_target(GloinOpsIncGen)
 
 # LLVM-independent runtime. The JIT links it statically; external runners load
 # the shared variant, which is also shipped for emitted LLVM programs.
-add_library(gloin_runtime STATIC src/arena_runtime.cpp src/memory_runtime.cpp src/stdlib_runtime.cpp src/numeric_runtime.cpp src/io_runtime.cpp src/net_runtime.cpp src/packet_runtime.cpp src/tls_runtime.cpp src/context_runtime.cpp src/fs_replace_runtime.cpp src/process_runtime.cpp src/process_limits_runtime.cpp src/math_runtime.cpp src/time_runtime.cpp src/random_runtime.cpp src/hashmap_runtime.cpp src/worker_runtime.cpp)
-add_library(gloin_runtime_shared SHARED src/arena_runtime.cpp src/memory_runtime.cpp src/stdlib_runtime.cpp src/numeric_runtime.cpp src/io_runtime.cpp src/net_runtime.cpp src/packet_runtime.cpp src/tls_runtime.cpp src/context_runtime.cpp src/fs_replace_runtime.cpp src/process_runtime.cpp src/process_limits_runtime.cpp src/math_runtime.cpp src/time_runtime.cpp src/random_runtime.cpp src/hashmap_runtime.cpp src/worker_runtime.cpp)
+add_library(gloin_runtime STATIC src/arena_runtime.cpp src/memory_runtime.cpp src/stdlib_runtime.cpp src/numeric_runtime.cpp src/io_runtime.cpp src/net_runtime.cpp src/packet_runtime.cpp src/tls_runtime.cpp src/context_runtime.cpp src/fs_replace_runtime.cpp src/process_runtime.cpp src/process_limits_runtime.cpp src/math_runtime.cpp src/time_runtime.cpp src/random_runtime.cpp src/hashmap_runtime.cpp src/worker_runtime.cpp src/executor_runtime.cpp src/deferred_runtime.cpp)
+add_library(gloin_runtime_shared SHARED src/arena_runtime.cpp src/memory_runtime.cpp src/stdlib_runtime.cpp src/numeric_runtime.cpp src/io_runtime.cpp src/net_runtime.cpp src/packet_runtime.cpp src/tls_runtime.cpp src/context_runtime.cpp src/fs_replace_runtime.cpp src/process_runtime.cpp src/process_limits_runtime.cpp src/math_runtime.cpp src/time_runtime.cpp src/random_runtime.cpp src/hashmap_runtime.cpp src/worker_runtime.cpp src/executor_runtime.cpp src/deferred_runtime.cpp)
 find_package(Threads REQUIRED)
 foreach(runtime_target gloin_runtime gloin_runtime_shared)
     target_link_libraries(${runtime_target} PUBLIC Threads::Threads)
@@ -110,6 +110,7 @@ add_library(gloin_frontend STATIC
     src/sema_methods.cpp
     src/sema_arena.cpp
     src/sema_spawnable.cpp
+    src/sema_deferred.cpp
     src/sema_memory.cpp
     src/sema_modules.cpp
     src/sema_standard.cpp
@@ -149,6 +150,7 @@ add_library(gloin_backend STATIC
     src/dialect/GloinThreads.cpp
     src/dialect/GloinWorkerSlots.cpp
     src/worker_lowering.cpp
+    src/deferred_lowering.cpp
     src/jit_runner.cpp
     src/native_output.cpp
 )
@@ -241,6 +243,9 @@ if(BUILD_TESTING)
     endif()
     FetchContent_MakeAvailable(googletest)
 
+    add_library(gloin_deferred_peer STATIC tests/support/deferred_peer.cpp)
+    target_include_directories(gloin_deferred_peer PRIVATE src)
+    list(APPEND GLOIN_TARGETS gloin_deferred_peer)
     add_executable(gloin_test_process tests/support/process_fixture.cpp)
     target_link_libraries(gloin_test_process PRIVATE gloin_runtime)
     target_include_directories(gloin_test_process PRIVATE src)
@@ -260,6 +265,9 @@ inline constexpr auto strings_guide = R\"tool(${CMAKE_CURRENT_SOURCE_DIR}/docs/s
 inline constexpr auto module_example = R\"tool(${CMAKE_CURRENT_SOURCE_DIR}/examples/module_lab.gloin)tool\";
 inline constexpr auto custom_arena_example = R\"tool(${CMAKE_CURRENT_SOURCE_DIR}/examples/custom_arena.gloin)tool\";
 inline constexpr auto core_fixtures = R\"tool(${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core)tool\";
+inline constexpr auto test_linker = R\"tool(${CMAKE_CXX_COMPILER})tool\";
+inline constexpr bool test_sanitizers = $<BOOL:${GLOIN_ENABLE_SANITIZERS}>;
+inline constexpr auto deferred_peer_archive = R\"tool($<TARGET_FILE:gloin_deferred_peer>)tool\";
 inline constexpr auto mlir_opt = R\"tool(${GLOIN_MLIR_OPT})tool\";
 inline constexpr auto mlir_runner = R\"tool(${GLOIN_MLIR_RUNNER})tool\";
 inline constexpr auto arena_runtime = R\"tool($<TARGET_FILE:gloin_runtime_shared>)tool\";
@@ -300,6 +308,7 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
         tests/array_string_test.cpp
         tests/unless_test.cpp
         tests/jit_test.cpp
+        tests/deferred_execution_test.cpp
         tests/cli_test.cpp
         tests/standard_module_test.cpp
         tests/standard_library_test.cpp
@@ -349,7 +358,7 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
             message(FATAL_ERROR "Core fixture ${fixture} is missing from CoreAcceptanceTest")
         endif()
     endforeach()
-    target_link_libraries(gloinc_test PRIVATE gloin_backend GTest::gtest_main)
+    target_link_libraries(gloinc_test PRIVATE gloin_deferred_peer gloin_backend GTest::gtest_main)
     list(APPEND GLOIN_TARGETS gloinc_test)
 
     include(GoogleTest)
@@ -422,7 +431,7 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     list(APPEND GLOIN_TARGETS gloin_arena_test)
     gtest_discover_tests(gloin_arena_test PROPERTIES TIMEOUT 30)
 
-    add_executable(gloin_standard_test tests/runtime/standard_test.cpp tests/runtime/numeric_test.cpp tests/runtime/io_test.cpp tests/runtime/net_test.cpp tests/runtime/tls_test.cpp tests/runtime/context_test.cpp tests/runtime/math_test.cpp tests/runtime/time_random_test.cpp tests/runtime/worker_test.cpp)
+    add_executable(gloin_standard_test tests/runtime/standard_test.cpp tests/runtime/numeric_test.cpp tests/runtime/io_test.cpp tests/runtime/net_test.cpp tests/runtime/tls_test.cpp tests/runtime/context_test.cpp tests/runtime/math_test.cpp tests/runtime/time_random_test.cpp tests/runtime/worker_test.cpp tests/runtime/executor_test.cpp)
     target_link_libraries(gloin_standard_test PRIVATE gloin_runtime GTest::gtest_main)
     target_include_directories(gloin_standard_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
     add_dependencies(gloin_standard_test gloin_test_process)
@@ -672,7 +681,7 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     endif()
 
     # Required supported-language suites; the unfiltered suite still reports deferred failures.
-    set(GLOIN_CORE_TEST_REGEX "^(LexerTest|DiagnosticsTest|CheckedProgramTest|ParserTest|ScopeTest|VariablesTest|NumericTest|EndianTest|PackedTest|FunctionsTest|OperatorsTest|ControlFlowTest|ForUnlessTest|ContinueTest|BreakTest|SelectionTest|LoweringTest|JitRunnerTest|CliTest|StandardModuleTest|StandardLibraryTest|StringLibraryTest|TextLibraryTest|NumericLibraryTest|IoLibraryTest|NetworkLibraryTest|ContextLibraryTest|MathLibraryTest|TimeRandomLibraryTest|HashmapLibraryTest|VectorLibraryTest|IntegratedExamplesTest|ModuleTest|OrdinaryStructTest|EnumTest|CheckedGenericsTest|ResultTest|PointerTest|MethodTest|DeferTest|ArenaTest|ArenaRuntimeTest|StandardRuntimeTest|WorkerRuntimeTest|NumericRuntimeTest|IoRuntimeTest|NetRuntimeTest|TlsRuntimeTest|ContextRuntimeTest|MathRuntimeTest|TimeRandomRuntimeTest|CoreAcceptanceTest|E2ETest|ExternalRunnerTest|MLIRSetup|TlsClientSmoke|HttpClientSmoke|HttpStreamSmoke|JsonSmoke|GloinFormatterSmoke|GloinToolingSmoke|GloinIntegratedStress|GloinFloatProofSmoke|GloinFloatChainSmoke|GloinFloatBatchSmoke|GloinFloatScheduleSmoke|GloinFloatArraySmoke)\\.")
+    set(GLOIN_CORE_TEST_REGEX "^(DeferredExecutionTest|LexerTest|DiagnosticsTest|CheckedProgramTest|ParserTest|ScopeTest|VariablesTest|NumericTest|EndianTest|PackedTest|FunctionsTest|OperatorsTest|ControlFlowTest|ForUnlessTest|ContinueTest|BreakTest|SelectionTest|LoweringTest|JitRunnerTest|CliTest|StandardModuleTest|StandardLibraryTest|StringLibraryTest|TextLibraryTest|NumericLibraryTest|IoLibraryTest|NetworkLibraryTest|ContextLibraryTest|MathLibraryTest|TimeRandomLibraryTest|HashmapLibraryTest|VectorLibraryTest|IntegratedExamplesTest|ModuleTest|OrdinaryStructTest|EnumTest|CheckedGenericsTest|ResultTest|PointerTest|MethodTest|DeferTest|ArenaTest|ArenaRuntimeTest|StandardRuntimeTest|WorkerRuntimeTest|ExecutorRuntimeTest|NumericRuntimeTest|IoRuntimeTest|NetRuntimeTest|TlsRuntimeTest|ContextRuntimeTest|MathRuntimeTest|TimeRandomRuntimeTest|CoreAcceptanceTest|E2ETest|ExternalRunnerTest|MLIRSetup|TlsClientSmoke|HttpClientSmoke|HttpStreamSmoke|JsonSmoke|GloinFormatterSmoke|GloinToolingSmoke|GloinIntegratedStress|GloinFloatProofSmoke|GloinFloatChainSmoke|GloinFloatBatchSmoke|GloinFloatScheduleSmoke|GloinFloatArraySmoke)\\.")
     add_custom_target(check-core
         COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_CURRENT_BINARY_DIR}"
             -j 4 --no-tests=error -R "${GLOIN_CORE_TEST_REGEX}" --output-on-failure

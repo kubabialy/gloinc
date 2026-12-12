@@ -34,6 +34,7 @@ struct ValueType {
     bool slice_read_only = false;
     PackedBitOrder slice_order = PackedBitOrder::None;
     std::shared_ptr<ValueType> thread_payload;
+    bool deferred_handle = false;
     std::shared_ptr<ValueType> result_value;
     bool error_type = false;
     ValueType() = default;
@@ -97,11 +98,11 @@ struct ValueType {
         return scalar;
     }
     bool operator==(const ValueType &other) const {
-        return scalar == other.scalar && structure == other.structure &&
-               const_size == other.const_size && pointers == other.pointers &&
-               array_length == other.array_length && array_order == other.array_order &&
-               slice_read_only == other.slice_read_only && error_type == other.error_type &&
-               slice_order == other.slice_order &&
+        return deferred_handle == other.deferred_handle && scalar == other.scalar &&
+               structure == other.structure && const_size == other.const_size &&
+               pointers == other.pointers && array_length == other.array_length &&
+               array_order == other.array_order && slice_read_only == other.slice_read_only &&
+               error_type == other.error_type && slice_order == other.slice_order &&
                (array_element && other.array_element ? *array_element == *other.array_element
                                                      : !array_element && !other.array_element) &&
                (slice_element && other.slice_element ? *slice_element == *other.slice_element
@@ -170,6 +171,10 @@ struct SemanticData {
     std::unordered_map<const MemberAccessExpression *, uint32_t> enum_variants;
     std::unordered_map<const MemberAccessExpression *, size_t> field_indices;
     std::unordered_map<const StructLiteral *, std::vector<size_t>> literal_fields;
+    std::unordered_set<SymbolId> deferred_functions;
+    std::unordered_map<const CallExpression *, SymbolId> schedules;
+    std::unordered_set<const CallExpression *> collections;
+    std::unordered_set<const AwaitExpression *> read_awaits;
     std::unordered_set<SymbolId> spawnable_functions;
     std::unordered_map<const SpawnExpression *, SymbolId> worker_launches;
     std::unordered_map<const CallExpression *, const Identifier *> worker_joins;

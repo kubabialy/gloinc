@@ -103,7 +103,7 @@ void Sema::validate_spawnable_functions() {
 std::shared_ptr<Type> Sema::worker_binding_type(const VariableDeclaration *decl) {
     std::string_view name = decl->type->value;
     constexpr std::string_view resultPrefix = "result<";
-    constexpr std::string_view handlePrefix = ".Thread<";
+    std::string_view handlePrefix = ".Thread<";
     bool launch = name.starts_with(resultPrefix) && name.ends_with('>');
     if (launch) {
         name.remove_prefix(resultPrefix.size());
@@ -121,11 +121,15 @@ std::shared_ptr<Type> Sema::worker_binding_type(const VariableDeclaration *decl)
         name = name.substr(1, separator - 1);
     }
     auto dot = name.find('.');
+    bool deferred = dot != std::string_view::npos && name.substr(dot).starts_with(".Deferred<");
+    if (deferred)
+        handlePrefix = ".Deferred<";
     if (dot == std::string_view::npos || !name.substr(dot).starts_with(handlePrefix) ||
         !name.ends_with('>'))
         return nullptr;
     auto module = imports.find(std::string(name.substr(0, dot)));
-    if (module == imports.end() || module->second->standard_name != "threads")
+    if (module == imports.end() ||
+        module->second->standard_name != (deferred ? "task" : "threads") || (deferred && slots))
         return nullptr;
     name.remove_prefix(dot + handlePrefix.size());
     name.remove_suffix(1);
@@ -133,7 +137,7 @@ std::shared_ptr<Type> Sema::worker_binding_type(const VariableDeclaration *decl)
     auto core = value_type(payload);
     if (!core || core->is_result() || core->is_error() || core->const_size)
         return nullptr;
-    std::shared_ptr<Type> type = std::make_shared<ThreadHandleType>(payload);
+    std::shared_ptr<Type> type = std::make_shared<ThreadHandleType>(payload, deferred);
     if (slots) {
         type = std::make_shared<ArrayType>(type, *length);
         recording->types[decl->type.get()] = *value_type(type);
@@ -152,17 +156,29 @@ std::shared_ptr<Type> Sema::worker_binding_type(const VariableDeclaration *decl)
     auto *field = member ? dynamic_cast<const Identifier *>(member->member.get()) : nullptr;
     bool transfer =
         field && field->value == "value" && dynamic_cast<const Identifier *>(member->left.get());
+    bool admitted = deferred ? dynamic_cast<const CallExpression *>(init) != nullptr
+                             : dynamic_cast<const SpawnExpression *>(init) != nullptr;
     if (!current_function || decl->is_mutable || decl->is_const ||
-        (launch ? !dynamic_cast<const SpawnExpression *>(init) : !transfer))
-        log_error(launch ? "A launch owner requires an immutable local initialized by spawn"
-                         : "A thread handle requires an immutable local initialized from a launch "
-                           "result's .value");
-    else
+        !(launch ? admitted : transfer)) {
+        if (deferred)
+            log_error(
+                launch ? "A deferred admission requires an immutable local initialized by schedule"
+                       : "A deferred handle requires an immutable local initialized from a "
+                         "schedule result's .value");
+        else
+            log_error(launch ? "A launch owner requires an immutable local initialized by spawn"
+                             : "A thread handle requires an immutable local initialized from a "
+                               "launch result's .value");
+    } else
         worker_owner_uses.insert(init);
     return type;
 }
 
 std::shared_ptr<Type> Sema::check_worker_launch(const SpawnExpression *spawn) {
+    if (current_function && current_function->is_deferred) {
+        log_error("a deferred frame cannot spawn a worker");
+        return nullptr;
+    }
     const auto *call = dynamic_cast<const CallExpression *>(spawn->call.get());
     if (!call || spawn->op != GLOIN_TOKEN_SPAWN) {
         log_error("spawn requires a direct spawnable function call");

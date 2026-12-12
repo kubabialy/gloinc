@@ -193,13 +193,15 @@ struct SliceType : public Type {
 
 struct ThreadHandleType : public Type {
     std::shared_ptr<Type> payload;
-    explicit ThreadHandleType(std::shared_ptr<Type> payload) : payload(std::move(payload)) {}
+    bool deferred;
+    explicit ThreadHandleType(std::shared_ptr<Type> payload, bool deferred = false)
+        : payload(std::move(payload)), deferred(deferred) {}
     std::string to_string() const override {
-        return "threads.Thread<" + payload->to_string() + ">";
+        return (deferred ? "task.Deferred<" : "threads.Thread<") + payload->to_string() + ">";
     }
     bool equals(const Type &other) const override {
         auto *thread = dynamic_cast<const ThreadHandleType *>(&other);
-        return thread && payload->equals(*thread->payload);
+        return thread && deferred == thread->deferred && payload->equals(*thread->payload);
     }
 };
 
@@ -307,6 +309,11 @@ class Sema {
     void check_bodies(const std::vector<std::unique_ptr<Statement>> &program);
     Symbol *module_member(const MemberAccessExpression *member, bool &handled, bool diagnose);
 
+    const CallExpression *scheduling = nullptr;
+    std::shared_ptr<Type> standard_record(std::string_view module, std::string_view name);
+    std::shared_ptr<Type> check_schedule(const CallExpression *call);
+    std::shared_ptr<Type> check_await_read(const AwaitExpression *expression);
+    bool executor_ref(const std::shared_ptr<Type> &type);
     bool resolving_callee = false;
     bool checking_constant = false;
     std::optional<CoreType> expected_type;

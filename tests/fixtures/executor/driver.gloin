@@ -1,0 +1,67 @@
+import "@net";
+import "@task";
+import "@time";
+
+// The host binds its clock to the executor thread. The reader must observe its
+// first tick, the marker a later tick, and the resumed reader the release tick.
+def start_increment() -> u32 {
+    def started: result<time.Instant> = time.monotonic_now();
+    if started.erroneous { return 0; }
+    if started.value.ticks_ns != 0 { return 0; }
+
+    return 1;
+}
+
+def deferred reader(seed: u32, key: net.ConnectionKey, deadline: time.Deadline) -> result<u32> {
+    // This scalar must survive returning control to the executor.
+    def saved: u32                   = seed + start_increment();
+    def reply: result<net.ReadChunk> = await net.read(key, deadline);
+
+    if reply.erroneous { return reply.error; }
+
+    def resumed: result<time.Instant> = time.monotonic_now();
+    if resumed.erroneous { return resumed.error; }
+    if resumed.value.ticks_ns < 100 || resumed.value.ticks_ns >= 120 { return error("wrong resume thread or phase"); }
+    if reply.value.count != 1 { return error("expected one byte"); }
+
+    def byte: result<u32> = u32(reply.value.bytes[0]);
+    if byte.erroneous { return byte.error; }
+
+    return saved + byte.value;
+}
+
+def deferred marker() -> u32 {
+    def observed: result<time.Instant> = time.monotonic_now();
+    if observed.erroneous { return 0; }
+    if observed.value.ticks_ns == 0 || observed.value.ticks_ns >= 100 { return 0; }
+
+    return 7;
+}
+
+// The host owns the socket and watches phase. Only this synchronous driver
+// borrows phase. Neither scheduled task captures a pointer to the caller.
+def drive(exec: &const task.Executor, key: &const net.ConnectionKey, deadline: &const time.Deadline, phase: &u32) -> i32 {
+    def a: result<task.Deferred<u32>> = schedule(exec, reader(10, *key, *deadline));
+    if a.erroneous { return 1; }
+
+    def first: task.Deferred<u32>     = a.value;
+    def b: result<task.Deferred<u32>> = schedule(exec, marker());
+
+    if b.erroneous {
+        def drained: result<u32> = exec.drive_and_join(first);
+        if drained.erroneous { return drained.error.code; }
+
+        return b.error.code;
+    }
+
+    def second: task.Deferred<u32> = b.value;
+    def marked: result<u32>        = exec.drive_and_join(second);
+
+    if !marked.erroneous { *phase = marked.value; }
+
+    def completed: result<u32> = exec.drive_and_join(first);
+    if completed.erroneous { return completed.error.code; }
+    if *phase != 7 || completed.value != 42 { return 2; }
+
+    return 42;
+}
