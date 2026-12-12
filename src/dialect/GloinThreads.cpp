@@ -4,6 +4,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/DenseSet.h"
+#include <type_traits>
 
 using namespace mlir;
 
@@ -66,7 +67,8 @@ LogicalResult ownershipError(Operation *op, StringRef message, Operation *previo
     return failure();
 }
 
-LogicalResult checkLaunch(gloin::SpawnOp launch) {
+template <class Launch> LogicalResult checkLaunch(Launch launch) {
+    constexpr bool deferred = std::is_same_v<Launch, gloin::ScheduleOp>;
     auto result = launch.getHandle();
     for (auto *use : result.getUsers()) {
         if (use->getParentRegion() != launch->getParentRegion() ||
@@ -74,9 +76,10 @@ LogicalResult checkLaunch(gloin::SpawnOp launch) {
             return use->emitOpError("cannot copy or escape a launch result");
         if (auto transfer = dyn_cast<gloin::ResultValueOp>(use))
             for (auto *consumer : transfer.getValue().getUsers())
-                if (!isa<gloin::JoinOp, gloin::WorkerPutOp>(consumer) ||
+                if (!isa<gloin::JoinOp, gloin::CollectOp, gloin::WorkerPutOp>(consumer) ||
                     consumer->getParentRegion() != launch->getParentRegion())
-                    return consumer->emitOpError("cannot copy or escape a thread handle");
+                    return consumer->emitOpError(deferred ? "cannot copy or escape a deferred handle"
+                                                          : "cannot copy or escape a thread handle");
     }
 
     // Follow the two launch outcomes independently. The immutable result tag
@@ -93,7 +96,8 @@ LogicalResult checkLaunch(gloin::SpawnOp launch) {
                 if (op == launch || !op->getNumSuccessors()) {
                     if (state == Owner::Live || state == Owner::Unextracted)
                         return ownershipError(
-                            op, "successful worker launch must be joined on this path", previous);
+                            op, deferred ? "scheduled task must be collected on this path"
+                                         : "successful worker launch must be joined on this path", previous);
                     break;
                 }
                 if (auto branch = dyn_cast<cf::CondBranchOp>(op)) {
@@ -123,14 +127,17 @@ LogicalResult checkLaunch(gloin::SpawnOp launch) {
                         op, "requires a successful launch with an untransferred handle", previous);
                 state = Owner::Live;
                 previous = op;
-            } else if (isa<gloin::JoinOp, gloin::WorkerPutOp>(op)) {
+            } else if (isa<gloin::JoinOp, gloin::CollectOp, gloin::WorkerPutOp>(op)) {
                 Value handle = isa<gloin::JoinOp>(op) ? cast<gloin::JoinOp>(op).getHandle()
-                                                       : cast<gloin::WorkerPutOp>(op).getHandle();
+                               : isa<gloin::CollectOp>(op)
+                                   ? cast<gloin::CollectOp>(op).getHandle()
+                                   : Value(cast<gloin::WorkerPutOp>(op).getHandle());
                 auto take = handle.getDefiningOp<gloin::ResultValueOp>();
                 if (take && take.getOutcome() == result) {
                     if (state != Owner::Live)
                         return ownershipError(
-                            op, "thread handle has already been joined on this path", previous);
+                            op, deferred ? "deferred handle has already been collected on this path"
+                                         : "thread handle has already been joined on this path", previous);
                     state = Owner::Joined;
                     previous = op;
                 }
@@ -150,8 +157,12 @@ LogicalResult gloin::verifyThreadOwnership(ModuleOp module) {
         auto cached = ownerTypes.find(type);
         if (cached != ownerTypes.end())
             return cached->second;
-        bool contains =
-            type.walk([](GloinSpawnType) { return WalkResult::interrupt(); }).wasInterrupted();
+        bool contains = type.walk([](Type nested) {
+                                return isa<GloinSpawnType, GloinDeferredType>(nested)
+                                           ? WalkResult::interrupt()
+                                           : WalkResult::advance();
+                            })
+                            .wasInterrupted();
         ownerTypes[type] = contains;
         return contains;
     };
@@ -160,6 +171,8 @@ LogicalResult gloin::verifyThreadOwnership(ModuleOp module) {
             return failed(verifyWorkerSlots(slots)) ? WalkResult::interrupt() : WalkResult::advance();
         if (isa<WorkerTakeOp>(op))
             return WalkResult::advance();
+        if (auto launch = dyn_cast<ScheduleOp>(op))
+            return failed(checkLaunch(launch)) ? WalkResult::interrupt() : WalkResult::advance();
         if (auto launch = dyn_cast<SpawnOp>(op))
             return failed(checkLaunch(launch)) ? WalkResult::interrupt() : WalkResult::advance();
         if (auto function = dyn_cast<func::FuncOp>(op);
@@ -177,7 +190,10 @@ LogicalResult gloin::verifyThreadOwnership(ModuleOp module) {
             if (!containsHandle(type))
                 continue;
             auto take = dyn_cast<ResultValueOp>(op);
-            if (!take || !isa<GloinSpawnType>(type) || !take.getOutcome().getDefiningOp<SpawnOp>())
+            if (!take ||
+                !(isa<GloinSpawnType>(type) && take.getOutcome().getDefiningOp<SpawnOp>()) &&
+                    !(isa<GloinDeferredType>(type) &&
+                      take.getOutcome().getDefiningOp<ScheduleOp>()))
                 return op->emitOpError(
                     "thread handles must originate in a successful worker launch");
         }

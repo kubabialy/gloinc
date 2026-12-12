@@ -1,0 +1,236 @@
+#include "deferred_runtime.h"
+#include "executor_runtime.h"
+#include "net_runtime.h"
+#include "stdlib_runtime.h"
+#include <cerrno>
+#include <gtest/gtest.h>
+#include <string>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <utility>
+
+namespace {
+using namespace gloin::tasks;
+struct Peer {
+    int sockets[2]{-1, -1};
+    ~Peer() {
+        for (int fd : sockets)
+            if (fd >= 0)
+                close(fd);
+    }
+};
+
+struct Observation {
+    std::thread::id driver = std::this_thread::get_id();
+    std::string order;
+    Wake pending{};
+    void record(char event) {
+        EXPECT_EQ(std::this_thread::get_id(), driver);
+        order.push_back(event);
+    }
+};
+
+struct Frame {
+    int result;
+    int fd;
+    Observation *observed; // Test instrumentation owned by the driver for the entire run.
+};
+
+Continuation resume_read(void *storage, Wake) noexcept {
+    auto &frame = *static_cast<Frame *>(storage);
+    frame.observed->record('R');
+    unsigned char byte = 0;
+    EXPECT_EQ(recv(frame.fd, &byte, 1, MSG_DONTWAIT), 1);
+    frame.result += byte;
+    return {};
+}
+
+Continuation start_read(void *storage, Wake key) noexcept {
+    auto &frame = *static_cast<Frame *>(storage);
+    frame.observed->record('A');
+    unsigned char byte = 0;
+    auto count = recv(frame.fd, &byte, 1, MSG_DONTWAIT);
+    const int reason = errno;
+    EXPECT_EQ(count, -1);
+    EXPECT_TRUE(reason == EAGAIN || reason == EWOULDBLOCK);
+    ++frame.result;
+    frame.observed->pending = key;
+    return {resume_read};
+}
+
+Continuation marker(void *storage, Wake) noexcept {
+    auto &frame = *static_cast<Frame *>(storage);
+    frame.observed->record('B');
+    frame.result = 7;
+    return {};
+}
+} // namespace
+
+TEST(ExecutorRuntimeTest, PendingReaderLetsMarkerFinishOnTheDriverThread) {
+    Peer peer;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
+    Observation observed;
+    Frame frame{10, peer.sockets[0], &observed};
+    const auto initial = std::as_bytes(std::span(&frame, 1));
+    Executor exec(2, 2 * sizeof(Frame) + 2 * alignof(std::max_align_t));
+    Task reader, other;
+    int result = -1;
+    auto output = std::as_writable_bytes(std::span(&result, 1));
+    ASSERT_EQ(exec.schedule(start_read, initial, sizeof(result), reader), GLOIN_STD_OK);
+    ASSERT_EQ(exec.schedule(marker, initial, sizeof(result), other), GLOIN_STD_OK);
+    frame.result = -100;
+    EXPECT_TRUE(observed.order.empty());
+
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(observed.order, "A");
+    EXPECT_EQ(exec.collect(reader, output), GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(other, output), GLOIN_STD_OK);
+    EXPECT_EQ(result, 7);
+    EXPECT_EQ(observed.order, "AB");
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_WOULD_BLOCK);
+
+    // Only now can the suspended operation become readable.
+    const unsigned char byte = 31;
+    ASSERT_EQ(send(peer.sockets[1], &byte, 1, 0), 1);
+    int32_t ready = 0, error = 0;
+    ASSERT_EQ(gloin_net_wait(frame.fd, 1, 0, &ready, &error), GLOIN_STD_OK);
+    ASSERT_EQ(ready, 1);
+    EXPECT_TRUE(exec.wake(observed.pending));
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(reader, output), GLOIN_STD_OK);
+    EXPECT_EQ(result, 42);
+    EXPECT_EQ(observed.order, "ABR");
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_WOULD_BLOCK);
+}
+
+TEST(ExecutorRuntimeTest, SlotsAndAlignedBytesStayChargedUntilCollection) {
+    constexpr size_t unit = alignof(std::max_align_t);
+    auto finish = [](void *, Wake) noexcept -> Continuation { return {}; };
+    std::byte value{42};
+    auto bytes = std::span(&value, 1);
+    Task task;
+    Executor zero_slots(0, unit), too_small(1, unit - 1);
+    EXPECT_EQ(zero_slots.schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+    EXPECT_EQ(too_small.schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+
+    // Each executor runs out of a different resource on its second admission.
+    Executor slot_limited(1, 2 * unit), byte_limited(2, unit);
+    for (auto *exec : {&slot_limited, &byte_limited}) {
+        ASSERT_EQ(exec->schedule(finish, bytes, 1, task), GLOIN_STD_OK);
+        Task original = task;
+        EXPECT_EQ(exec->schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+        ASSERT_EQ(exec->drive_one(), GLOIN_STD_OK);
+        EXPECT_EQ(exec->collect(task, {}), GLOIN_STD_INVALID);
+        EXPECT_EQ(exec->schedule(finish, bytes, 1, task), GLOIN_STD_WOULD_BLOCK);
+        value = std::byte{0};
+        EXPECT_EQ(exec->collect(task, bytes), GLOIN_STD_OK);
+        EXPECT_EQ(value, std::byte{42});
+        EXPECT_EQ(exec->collect(original, bytes), GLOIN_STD_INVALID);
+
+        ASSERT_EQ(exec->schedule(finish, {}, 0, task), GLOIN_STD_OK);
+        EXPECT_EQ(exec->drive_one(), GLOIN_STD_OK);
+        EXPECT_EQ(exec->collect(task, {}), GLOIN_STD_OK);
+    }
+}
+
+namespace {
+struct RetryFrame {
+    Executor *driver;
+    Wake *key;
+    int remaining;
+};
+Continuation retry(void *storage, Wake current) noexcept {
+    auto &frame = *static_cast<RetryFrame *>(storage);
+    *frame.key = current;
+    EXPECT_EQ(frame.driver->drive_one(), GLOIN_STD_IN_PROGRESS);
+    return {--frame.remaining ? retry : nullptr};
+}
+} // namespace
+
+TEST(ExecutorRuntimeTest, WakeBelongsToOneSuspensionOfOneTask) {
+    Executor exec(1, 128), foreign(1, 128);
+    Wake key{}, foreign_key{};
+    RetryFrame frame{&exec, &key, 3}, foreign_frame{&foreign, &foreign_key, 2};
+    Task task;
+    const auto initial = std::as_bytes(std::span(&frame, 1));
+    ASSERT_EQ(exec.schedule(retry, initial, 0, task), GLOIN_STD_OK);
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    Wake first = key;
+    Task foreign_task;
+    ASSERT_EQ(foreign.schedule(retry, std::as_bytes(std::span(&foreign_frame, 1)), 0, foreign_task),
+              GLOIN_STD_OK);
+    ASSERT_EQ(foreign.drive_one(), GLOIN_STD_OK);
+    EXPECT_FALSE(foreign.wake(first));
+    EXPECT_TRUE(foreign.wake(foreign_key));
+    EXPECT_EQ(foreign.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(foreign.collect(task, {}), GLOIN_STD_INVALID);
+    EXPECT_EQ(foreign.collect(foreign_task, {}), GLOIN_STD_OK);
+    std::thread other([&] {
+        EXPECT_FALSE(exec.wake(first));
+        EXPECT_EQ(exec.drive_one(), GLOIN_STD_INVALID);
+        EXPECT_EQ(exec.collect(task, {}), GLOIN_STD_INVALID);
+    });
+    other.join();
+    EXPECT_TRUE(exec.wake(first));
+    EXPECT_FALSE(exec.wake(first));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_FALSE(exec.wake(first));
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_WOULD_BLOCK);
+    EXPECT_TRUE(exec.wake(key));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(task, {}), GLOIN_STD_OK);
+
+    // The same executor slot and the same first operation now belong to a new task.
+    Task replacement;
+    ASSERT_EQ(exec.schedule(retry, initial, 0, replacement), GLOIN_STD_OK);
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_FALSE(exec.wake(first));
+    EXPECT_EQ(exec.collect(task, {}), GLOIN_STD_INVALID);
+    EXPECT_TRUE(exec.wake(key));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_TRUE(exec.wake(key));
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(replacement, {}), GLOIN_STD_OK);
+}
+
+TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRead) {
+    Peer peer;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
+    Driver driver(2, 256, std::exchange(peer.sockets[0], -1));
+    uint64_t key = driver.connection_key();
+    auto reader = [](const void *args, void *result, void *saved, ReadRequest *request,
+                     const ReadReply *reply) -> int32_t {
+        if (!reply) {
+            *request = {*static_cast<const uint64_t *>(args), 0, UINT64_MAX};
+            *static_cast<int *>(saved) = 11;
+            return 1;
+        }
+        EXPECT_FALSE(reply->failed);
+        EXPECT_EQ(reply->value.count, 1u);
+        *static_cast<int *>(result) = *static_cast<int *>(saved) + reply->value.bytes[0];
+        return 0;
+    };
+    auto marker_step = [](const void *, void *result, void *, ReadRequest *,
+                          const ReadReply *) -> int32_t {
+        *static_cast<int *>(result) = 7;
+        return 0;
+    };
+    gloin::workers::Launch a{}, b{};
+    // Copying the source facade does not borrow the executor it represents.
+    const uint8_t copied = *static_cast<const uint8_t *>(driver.reference());
+    gloin_task_schedule(&a, &copied, reader, &key, sizeof(key), sizeof(int), sizeof(int));
+    ASSERT_TRUE(a.failed);
+    EXPECT_EQ(a.code, GLOIN_STD_INVALID);
+    gloin_task_schedule(&a, driver.reference(), reader, &key, sizeof(key), sizeof(int), sizeof(int));
+    gloin_task_schedule(&b, driver.reference(), marker_step, nullptr, 0, 0, sizeof(int));
+    ASSERT_FALSE(a.failed);
+    ASSERT_FALSE(b.failed);
+    int value = 0;
+    gloin_task_join(driver.reference(), b.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 7);
+    unsigned char byte = 31;
+    ASSERT_EQ(send(peer.sockets[1], &byte, 1, 0), 1);
+    gloin_task_join(driver.reference(), a.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 42);
+}

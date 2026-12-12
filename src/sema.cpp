@@ -544,17 +544,14 @@ std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *f
         log_error("Generic function template requires explicit type arguments at a call");
         return nullptr;
     }
-    if (recording && func_def->is_deferred) {
-        log_error("Unsupported function in checked core program");
-        return nullptr;
-    }
+
     auto ret_type = resolve_annotation(func_def->return_type.get(), true);
     if (!ret_type) {
         log_error("Error: Unknown return type '" + func_def->return_type->value + "'\n");
         return nullptr;
     }
 
-    if (func_def->is_deferred) {
+    if (!recording && func_def->is_deferred) {
         if (!dynamic_cast<DeferredType *>(ret_type.get())) {
             log_error("Error: Deferred function '" + func_def->name->value +
                       "' must return Deferred<T>\n");
@@ -588,13 +585,18 @@ std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *f
         return nullptr;
     // Keep source functions independent of the defer bookkeeping's native ABI.
     if (recording && !current_module &&
-        (sym.name == "malloc" || sym.name == "free" ||
-         sym.name == "gloin_worker_launch" || sym.name == "gloin_worker_join" ||
-         arena_operation(sym.name, arena_runtime_names) ||
+        (sym.name == "malloc" || sym.name == "free" || sym.name == "gloin_task_schedule" ||
+         sym.name == "gloin_task_join" || sym.name == "gloin_worker_launch" ||
+         sym.name == "gloin_worker_join" || arena_operation(sym.name, arena_runtime_names) ||
          memory_operation(sym.name, memory_runtime_names) ||
          standard_operation(sym.name, standard_runtime_names)))
         recording->linkage_names[recording->bindings.at(func_def->name.get())] =
             "gloin.user." + sym.name;
+    if (recording && func_def->is_deferred) {
+        if (!current_module && sym.name == "main")
+            log_error("main cannot be deferred");
+        recording->deferred_functions.insert(recording->bindings.at(func_def->name.get()));
+    }
     if (recording && func_def->is_spawnable)
         recording->spawnable_functions.insert(recording->bindings.at(func_def->name.get()));
     return func_type;
@@ -830,6 +832,14 @@ void Sema::check_statement(const Statement *stmt) {
         loops.clear();
         current_return_type = func_type->return_type;
         current_function = func_def;
+        if (recording && func_def->is_deferred) {
+            const auto &fn = recording->symbols.at(recording->bindings.at(func_def->name.get()));
+            if (!worker_value(fn.type) || fn.type.is_error())
+                log_error("deferred result can carry borrowed storage");
+            for (const auto &param : fn.parameters)
+                if (!worker_value(param) || param.is_result() || param.is_error())
+                    log_error("deferred parameter can carry borrowed storage");
+        }
         enter_scope();
         // Register parameters in local scope
         for (size_t i = 0; i < func_def->parameters.size(); ++i) {
@@ -860,6 +870,10 @@ void Sema::check_statement(const Statement *stmt) {
     } else if (const auto *defer = dynamic_cast<const DeferStatement *>(stmt)) {
         if (!recording || !current_function) {
             log_error("defer requires a checked function body");
+            return;
+        }
+        if (current_function->is_deferred) {
+            log_error("defer cleanup in a deferred frame is not yet supported");
             return;
         }
         if (!dynamic_cast<const CallExpression *>(defer->call.get())) {
@@ -1357,6 +1371,9 @@ std::shared_ptr<Type> Sema::check_expression_impl(const Expression *expr) {
             }
         }
         if (recording) {
+            const auto *id = dynamic_cast<const Identifier *>(call->function.get());
+            if (id && id->value == "schedule" && !current_scope->resolve(id->value))
+                return check_schedule(call);
             bool handled = false;
             auto generic = check_generic_function_call(call, handled);
             if (handled)
@@ -1405,6 +1422,17 @@ std::shared_ptr<Type> Sema::check_expression_impl(const Expression *expr) {
         if (!func_expr_type)
             return nullptr;
 
+        if (recording && scheduling != call && !recording->deferred_functions.empty()) {
+            auto *name = direct;
+            if (auto *member = dynamic_cast<const MemberAccessExpression *>(call->function.get()))
+                name = dynamic_cast<const Identifier *>(member->member.get());
+            auto target = recording->bindings.find(name);
+            if (target != recording->bindings.end() &&
+                recording->deferred_functions.contains(target->second)) {
+                log_error("a deferred function must be scheduled on an executor");
+                return nullptr;
+            }
+        }
         const auto *func_type = dynamic_cast<const FunctionType *>(func_expr_type.get());
         if (!func_type) {
             log_error("Error: Expression is not callable (type: " + func_expr_type->to_string() +
@@ -1456,6 +1484,8 @@ std::shared_ptr<Type> Sema::check_expression_impl(const Expression *expr) {
         return nullptr;
 
     } else if (const auto *await_expr = dynamic_cast<const AwaitExpression *>(expr)) {
+        if (recording)
+            return check_await_read(await_expr);
         auto inner_type = check_expression(await_expr->expr.get());
         if (!inner_type)
             return nullptr;
