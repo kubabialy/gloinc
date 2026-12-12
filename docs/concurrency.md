@@ -310,9 +310,8 @@ bounded table, waits at most until the earliest deadline, and wakes the
 corresponding readers. A short read and EOF are successful read outcomes.
 
 Collect each handle, then check `key.close(exec)` for each connection and
-`owner.close()` for the executor. Closing a connection with a pending read
-returns `IN_PROGRESS`. Closing the executor with any admitted tasks or open
-connections also returns `IN_PROGRESS`. In either case the caller can drain and
+`owner.close()` for the executor. Closing a connection wakes its pending read with `CLOSED` and retires the key. Closing the executor with any admitted tasks or open
+connections also returns `IN_PROGRESS`. The caller can drain and
 retry. Reusing a socket slot issues a fresh key.
 
 The [two-connection driver](../tests/fixtures/executor/two_connections.gloin)
@@ -320,10 +319,15 @@ opens the listener, both clients and executor from Gloin. A queued marker lets
 it confirm that both reads are pending. It sends B, joins B, and only then
 sends A. Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
 
+`exec.cancel(handle)` requests cancellation on the scheduling executor. The owner
+still collects the handle exactly once. Repeating the request is harmless.
+Cancellation before terminal completion yields one `result<T>` with
+`status.CANCELLED`, including for a task returning plain `T`. A terminal task
+keeps its original outcome. The current checked subset rejects task defers.
+
 ### Remaining executor contract
 
-Cancellation, closing a socket to wake a pending read, and a separately
-configurable registration limit remain planned.
+A separately configurable registration limit remains planned.
 
 The executor has one owner thread. At construction the caller supplies hard
 limits for live frames, total aligned frame bytes, sockets and registrations.

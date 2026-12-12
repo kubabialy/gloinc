@@ -24,7 +24,7 @@ def send_byte(peer: &net.Socket, value: u8) -> bool {
 }
 
 // FIFO order puts the marker behind both readers. Neither peer has sent yet.
-def parked(exec: &const task.Executor, a: net.ConnectionKey, b: net.ConnectionKey) -> bool {
+def parked(exec: &const task.Executor) -> bool {
     def started: result<task.Deferred<i32>> = schedule(exec, marker());
     if started.erroneous { return false; }
 
@@ -32,20 +32,12 @@ def parked(exec: &const task.Executor, a: net.ConnectionKey, b: net.ConnectionKe
     def done: result<i32>     = exec.drive_and_join(h);
 
     if done.erroneous { return false; }
-    if done.value != 7 { return false; }
 
-    def left: result<void> = a.close(exec);
-    if !left.erroneous { return false; }
-    if left.error.code != status.IN_PROGRESS { return false; }
-
-    def right: result<void> = b.close(exec);
-    if !right.erroneous { return false; }
-
-    return right.error.code == status.IN_PROGRESS;
+    return done.value == 7;
 }
 
 def exchange(exec: &const task.Executor, a: net.ConnectionKey, b: net.ConnectionKey,
-    left: &net.Socket, right: &net.Socket, deadline: time.Deadline) -> i32 {
+    left: &net.Socket, right: &net.Socket, deadline: time.Deadline, mode: i32) -> i32 {
     def one: result<task.Deferred<u8>> = schedule(exec, first_byte(a, deadline));
     if one.erroneous { return 21; }
 
@@ -60,22 +52,69 @@ def exchange(exec: &const task.Executor, a: net.ConnectionKey, b: net.Connection
     }
 
     def second: task.Deferred<u8> = two.value;
-    def waiting: bool             = parked(exec, a, b);
-    def sent_b: bool              = send_byte(right, 66);
-    def got_b: result<u8>         = exec.drive_and_join(second);
+    def waiting: bool             = parked(exec);
+    def mut close_ok: bool        = true;
+
+    if mode == 1 {
+        exec.cancel(first);
+        exec.cancel(first);
+    }
+
+    if mode == 2 {
+        def closed: result<void> = a.close(exec);
+        if closed.erroneous { close_ok = false; }
+    }
+
+    def sent_b: bool      = send_byte(right, 66);
+    def got_b: result<u8> = exec.drive_and_join(second);
 
     def mut matched_b: bool = false;
     if !got_b.erroneous { matched_b = got_b.value == 66; }
 
     // Writing A only after B was collected rules out serial progress on A first.
-    def sent_a: bool      = send_byte(left, 65);
+    def mut sent_a: bool = true;
+    if mode == 0 { sent_a = send_byte(left, 65); }
+
     def got_a: result<u8> = exec.drive_and_join(first);
 
-    if got_a.erroneous { return 25; }
-    if !waiting || !sent_a || !sent_b { return 26; }
+    if got_a.erroneous {
+        if !waiting || !close_ok || !sent_b || !matched_b { return 28; }
+        if mode == 1 && got_a.error.code == status.CANCELLED { return 0; }
+        if mode == 2 && got_a.error.code == status.CLOSED { return 0; }
+
+        return 25;
+    }
+
+    if mode != 0 || !waiting || !sent_a || !sent_b { return 26; }
     if got_a.value != 65 || !matched_b { return 27; }
 
     return 0;
+}
+
+def check_ready(exec: &const task.Executor) -> bool {
+    def start: result<task.Deferred<i32>> = schedule(exec, marker());
+    if start.erroneous { return false; }
+
+    def h: task.Deferred<i32> = start.value;
+
+    exec.cancel(h);
+
+    def early: result<i32> = exec.drive_and_join(h);
+    if !early.erroneous { return false; }
+    if early.error.code != status.CANCELLED { return false; }
+
+    def again: result<task.Deferred<i32>> = schedule(exec, marker());
+    if again.erroneous { return false; }
+
+    def ready: task.Deferred<i32> = again.value;
+    def finished: bool            = parked(exec);
+
+    exec.cancel(ready);
+
+    def late: result<i32> = exec.drive_and_join(ready);
+    if late.erroneous { return false; }
+
+    return finished && late.value == 7;
 }
 
 def connect_client(peer: &net.Socket, address: net.Address) -> bool {
@@ -105,6 +144,8 @@ def accept_client(listener: &net.Socket, exec: &const task.Executor) -> result<n
 }
 
 def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, right: &net.Socket) -> i32 {
+    if !check_ready(exec) { return 9; }
+
     def bound: result<void> = listener.bind(net.Address.loopback(0));
     if bound.erroneous { return 10; }
 
@@ -134,15 +175,22 @@ def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, 
         return 18;
     }
 
-    def b: net.ConnectionKey   = r.value;
-    def code: i32              = exchange(exec, a, b, left, right, until.value);
+    def b: net.ConnectionKey = r.value;
+    def mut code: i32        = exchange(exec, a, b, left, right, until.value, 0);
+
+    if code == 0 { code = exchange(exec, a, b, left, right, until.value, 1); }
+    if code == 0 { code = exchange(exec, a, b, left, right, until.value, 2); }
+
     def closed_b: result<void> = b.close(exec);
     def mut failed_b: bool     = false;
 
     if closed_b.erroneous { failed_b = true; }
 
     def closed_a: result<void> = a.close(exec);
-    if closed_a.erroneous { return 19; }
+
+    if closed_a.erroneous {
+        if closed_a.error.code != status.CLOSED { return 19; }
+    }
 
     if failed_b { return 20; }
 

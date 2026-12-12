@@ -119,6 +119,13 @@ TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
         if r.erroneous { return 0; }
         def h: task.Deferred<u32> = r.value;
     )";
+    reject(driver + "a.cancel(h); return 0; }", "must be collected");
+    reject(driver + "b.cancel(h); def x: result<u32> = a.drive_and_join(h); if x.erroneous { "
+                    "return 0; } return x.value; }",
+           "scheduling executor");
+    reject(driver + "def x: result<u32> = a.drive_and_join(h); a.cancel(h); if x.erroneous { "
+                    "return 0; } return x.value; }",
+           "live uncollected handle");
     reject(driver + "return 0; }", "must be collected");
     reject(driver + "def s: result<u32> = b.drive_and_join(h); if s.erroneous { return 0; } return "
                     "s.value; }",

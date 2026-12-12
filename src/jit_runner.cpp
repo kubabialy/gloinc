@@ -89,6 +89,7 @@ mlir::LLVM::LLVMFuncOp validate_entry(mlir::ModuleOp module, Diagnostics &diagno
     // Only explicitly registered output, defer, and memory ABIs can be external.
     for (auto function : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
         if (function.getName() == gloin::tasks::schedule_name ||
+            function.getName() == gloin::tasks::cancel_name ||
             function.getName() == gloin::tasks::collect_name) {
             if (!function.isExternal() ||
                 function.getFunctionType() !=
@@ -237,6 +238,9 @@ ExecutionResult JitRunner::run(mlir::ModuleOp module, const std::vector<std::str
             llvm::orc::SymbolMap symbols;
             symbols[mangle(gloin::tasks::schedule_name)] =
                 llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&gloin_task_schedule),
+                                             llvm::JITSymbolFlags::Exported);
+            symbols[mangle(gloin::tasks::cancel_name)] =
+                llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&gloin_task_cancel),
                                              llvm::JITSymbolFlags::Exported);
             symbols[mangle(gloin::tasks::collect_name)] = llvm::orc::ExecutorSymbolDef(
                 llvm::orc::ExecutorAddr::fromPtr(&gloin_task_join), llvm::JITSymbolFlags::Exported);

@@ -76,7 +76,8 @@ template <class Launch> LogicalResult checkLaunch(Launch launch) {
             return use->emitOpError("cannot copy or escape a launch result");
         if (auto transfer = dyn_cast<gloin::ResultValueOp>(use))
             for (auto *consumer : transfer.getValue().getUsers())
-                if (!isa<gloin::JoinOp, gloin::CollectOp, gloin::WorkerPutOp>(consumer) ||
+                if (!isa<gloin::JoinOp, gloin::CollectOp, gloin::CancelOp, gloin::WorkerPutOp>(
+                        consumer) ||
                     consumer->getParentRegion() != launch->getParentRegion())
                     return consumer->emitOpError(deferred ? "cannot copy or escape a deferred handle"
                                                           : "cannot copy or escape a thread handle");
@@ -127,6 +128,11 @@ template <class Launch> LogicalResult checkLaunch(Launch launch) {
                         op, "requires a successful launch with an untransferred handle", previous);
                 state = Owner::Live;
                 previous = op;
+            } else if (auto cancel = dyn_cast<gloin::CancelOp>(op)) {
+                auto from = cancel.getHandle().getDefiningOp<gloin::ResultValueOp>();
+                if (from && from.getOutcome() == result && state != Owner::Live)
+                    return ownershipError(op, "cancellation requires a live uncollected handle",
+                                          previous);
             } else if (isa<gloin::JoinOp, gloin::CollectOp, gloin::WorkerPutOp>(op)) {
                 Value handle = isa<gloin::JoinOp>(op) ? cast<gloin::JoinOp>(op).getHandle()
                                : isa<gloin::CollectOp>(op)

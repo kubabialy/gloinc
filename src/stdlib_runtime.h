@@ -21,7 +21,8 @@ enum {
     GLOIN_STD_CLOSED = 13,
     GLOIN_STD_WOULD_BLOCK = 14,
     GLOIN_STD_IN_PROGRESS = 15,
-    GLOIN_STD_TIMED_OUT = 16
+    GLOIN_STD_TIMED_OUT = 16,
+    GLOIN_STD_CANCELLED = 17
 };
 int32_t gloin_std_parse_i32(const char *bytes, uint64_t length, int32_t *value);
 // Destination has at least 12 bytes, including the trailing NUL.
