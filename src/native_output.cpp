@@ -1,5 +1,6 @@
 #include "native_output.h"
 #include "compilation_timings.h"
+#include "stdlib_abi.h"
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Export.h"
@@ -50,6 +51,15 @@ void error(Diagnostics &diagnostics, const std::string &message) {
 }
 
 #if defined(__APPLE__) && defined(__aarch64__)
+bool uses_runtime_group(const llvm::Module &module, StandardPrimitive first, StandardPrimitive last) {
+    for (size_t i = static_cast<size_t>(first); i <= static_cast<size_t>(last); ++i) {
+        const auto *function = module.getFunction(standard_runtime_names[i]);
+        if (function && function->isDeclaration() && !function->use_empty())
+            return true;
+    }
+    return false;
+}
+
 std::optional<llvm::VersionTuple> macos_deployment_target() {
     const char *setting = std::getenv("MACOSX_DEPLOYMENT_TARGET");
     if (!setting || !*setting) {
@@ -226,6 +236,14 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
     }
     if (timings)
         timings->snapshot("optimized_llvm_ir", *translated);
+#if defined(__APPLE__)
+    // Darwin checks dylib minimum versions before stripping unused libraries.
+    // Only the TLS and packet runtime archive members need OpenSSL.
+    const bool uses_tls = uses_runtime_group(*translated, StandardPrimitive::NetTlsCreate,
+                                             StandardPrimitive::NetTlsBufferDrain);
+    const bool uses_packets = uses_runtime_group(*translated, StandardPrimitive::NetTunOpen,
+                                                 StandardPrimitive::NetIsn6Next);
+#endif
     CompilationTimings::Stage emission(timings, "object_emission");
     llvm::SmallString<256> object_path;
     const std::string object_output = kind == NativeOutput::Object ? output : output + ".o";
@@ -282,19 +300,19 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
     const std::string ssl_arg = GLOIN_OPENSSL_SSL_LIBRARY;
     const std::string crypto_arg = GLOIN_OPENSSL_CRYPTO_LIBRARY;
     llvm::SmallVector<llvm::StringRef> args{linker, object_arg, runtime_arg};
-#if defined(__linux__)
-    args.push_back("-pthread");
-    args.push_back("-Wl,--as-needed");
-#endif
-    args.push_back(ssl_arg);
-    args.push_back(crypto_arg);
 #if defined(__APPLE__)
     const std::string deployment_arg = "-mmacosx-version-min=" + deployment_version;
     args.push_back(deployment_arg);
-    // Ordinary programs do not need a TLS runtime dependency. Keep OpenSSL
-    // only when the static TLS runtime object is actually pulled into the link.
+    if (uses_tls)
+        args.push_back(ssl_arg);
+    if (uses_tls || uses_packets)
+        args.push_back(crypto_arg);
     args.push_back("-Wl,-dead_strip_dylibs");
 #elif defined(__linux__)
+    args.push_back("-pthread");
+    args.push_back("-Wl,--as-needed");
+    args.push_back(ssl_arg);
+    args.push_back(crypto_arg);
     args.push_back("-Wl,--no-as-needed");
 #endif
 #if GLOIN_NATIVE_SANITIZED
