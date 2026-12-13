@@ -231,7 +231,9 @@ in the repeated-array, packed-bounds, integer conversion, TCP server framing and
 buffered TLS matrices. CTest schedules those cases individually, plus the two
 native float-array drivers in sanitizer builds. Child and test time limits still apply.
 Individual compiler invocations allow ten seconds normally or 30 seconds under
-sanitizers. The HTTP compiler/API
+sanitizers. On Linux ARM64, the repeated-array JIT invocation has a 20-second
+minimum budget because it has timed out even in serial runs. The ordinary
+30-second CTest limit still covers the full release-build case. The HTTP compiler/API
 fixtures allow 60 seconds per compiler invocation and 150 seconds per CTest
 case on both platforms. JIT compilation of the complete module can exceed the
 ordinary ten-second harness budget under parallel load, including cold relocated

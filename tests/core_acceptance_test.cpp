@@ -1,4 +1,5 @@
 #include "support/cli_fixture.h"
+#include <algorithm>
 #include <regex>
 
 namespace {
@@ -554,7 +555,13 @@ TEST_F(CoreAcceptanceTest, RepeatedArrayChecksCount) {
 TEST_F(CoreAcceptanceTest, RepeatedArraysPreserveCapturedValuesAndEmptyEvaluation) {
     const auto file = fixture("run/repeated_arrays.gloin");
     expect_success(invoke({"--check", file}), "");
+#if defined(__linux__) && defined(__aarch64__)
+    // The 16 KiB nested repeat can exceed ten seconds in the hosted ARM64
+    // JIT even under RUN_SERIAL. Keep the aggregate CTest deadline in force.
+    timeout_seconds = std::max(gloin_test::cli_timeout_seconds, 20u);
+#endif
     expect_run(invoke({file}), 42);
+    timeout_seconds = gloin_test::cli_timeout_seconds;
     const auto executable = directory + "/repeated-arrays";
     for (const auto *optimization : {"-O0", "-O2"}) {
         SCOPED_TRACE(optimization);
