@@ -1080,10 +1080,15 @@ mlir::Value CodeGen::gen_expression_impl(const Expression *expr) {
                 location(), source_type(checked_data->types.at(call)), exec,
                 mlir::FlatSymbolRefAttr::get(target), values);
         }
-        if (checked_data && checked_data->collections.contains(call)) {
+        if (checked_data && (checked_data->collections.contains(call) ||
+                             checked_data->cancellations.contains(call))) {
             auto &member = static_cast<const MemberAccessExpression &>(*call->function);
             auto exec = gen_expression(member.left.get());
             auto task = gen_expression(call->arguments[0].get());
+            if (checked_data->cancellations.contains(call)) {
+                builder.create<gloin::CancelOp>(location(), exec, task);
+                return {};
+            }
             return builder.create<gloin::CollectOp>(location(),
                                                     source_type(checked_data->types.at(call)), exec,
                                                     task, mlir::TypeAttr::get(checked_type(call)));

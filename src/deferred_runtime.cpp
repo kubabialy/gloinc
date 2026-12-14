@@ -55,6 +55,8 @@ struct Driver::Record {
     ReadRequest request;
     ReadReply reply;
     bool resumed = false;
+    bool finished = false;
+    bool cancelled = false;
 };
 
 Driver::Driver(Limits bounds, uint64_t *owner)
@@ -116,8 +118,10 @@ int32_t Driver::close_connection(uint64_t key) {
     auto *c = lookup(key);
     if (!c)
         return GLOIN_STD_CLOSED;
-    if (c->pending)
-        return GLOIN_STD_IN_PROGRESS;
+    if (c->pending) {
+        fail(c->pending->reply, "executor connection closed", GLOIN_STD_CLOSED);
+        wake_reader(*c);
+    }
     int fd = c->fd;
     *c = {};
     return close(fd) == 0 ? GLOIN_STD_OK : GLOIN_STD_IO_ERROR;
@@ -208,8 +212,16 @@ Continuation Driver::run(void *frame, Wake wake) noexcept {
     auto invoke = [&](const ReadReply *reply) {
         return r->step(data + r->args, data + r->output, data + r->saved, &r->request, reply);
     };
-    if (invoke(r->resumed ? &r->reply : nullptr) == 0)
+    if (r->cancelled) {
+        if (r->step(data + r->args, data + r->output, data + r->saved, nullptr, &r->reply))
+            std::abort();
+        r->finished = true;
         return {};
+    }
+    if (invoke(r->resumed ? &r->reply : nullptr) == 0) {
+        r->finished = true;
+        return {};
+    }
     if (r->resumed)
         std::abort(); // Verified single suspension point per frame.
     r->resumed = true;
@@ -217,6 +229,7 @@ Continuation Driver::run(void *frame, Wake wake) noexcept {
     if (r->driver->read(*r, connection)) {
         if (invoke(&r->reply) != 0)
             std::abort();
+        r->finished = true;
         return {};
     }
     r->wake = wake;
@@ -263,11 +276,35 @@ void Driver::poll_read(int timeout) {
             if (!read(r, &c))
                 continue;
         }
-        c.pending = nullptr;
-        --waiting;
-        if (!executor.wake(r.wake))
-            std::abort();
+        wake_reader(c);
     }
+}
+
+void Driver::wake_reader(Connection &c) {
+    auto wake = c.pending->wake;
+    c.pending = nullptr;
+    --waiting;
+    if (!executor.wake(wake))
+        std::abort();
+}
+
+void Driver::cancel(void *handle) {
+    auto *r = static_cast<Record *>(handle);
+    if (!r || r->driver != this)
+        std::abort();
+    if (r->finished || r->cancelled)
+        return;
+    r->cancelled = true;
+    fail(r->reply, "deferred task cancelled", GLOIN_STD_CANCELLED);
+    auto *c = lookup(r->request.connection);
+    if (c && c->pending == r)
+        wake_reader(*c);
+}
+
+extern "C" void gloin_task_cancel(const void *exec, void *handle) {
+    if (!active || exec != active->reference())
+        std::abort();
+    active->cancel(handle);
 }
 
 void Driver::join(void *handle, void *result, size_t size) {

@@ -2179,7 +2179,7 @@ bool check_legality(mlir::ModuleOp module, bool final) {
                 mlir::isa<mlir::UnrealizedConversionCastOp>(op) ||
                 mlir::isa<
                     gloin::StructDefinitionOp, gloin::FromLayoutOp, gloin::ToLayoutOp,
-                    gloin::ScheduleOp, gloin::CollectOp, gloin::AwaitReadOp, gloin::SpawnOp,
+                    gloin::ScheduleOp, gloin::CollectOp, gloin::CancelOp, gloin::AwaitReadOp, gloin::SpawnOp,
                     gloin::JoinOp, gloin::WorkerSlotsOp, gloin::WorkerPutOp, gloin::WorkerTakeOp,
                     gloin::WorkerSlotsEndOp, gloin::AbiCallOp, gloin::SwitchOp, gloin::MatchOp,
                     gloin::MatchYieldOp, gloin::CaseTestOp, gloin::ConstantOp, gloin::AssertOp,

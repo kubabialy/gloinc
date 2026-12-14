@@ -3,6 +3,7 @@
 #include "mlir/IR/BuiltinOps.h"
 namespace gloin::tasks {
 inline constexpr llvm::StringLiteral schedule_name = "gloin_task_schedule";
+inline constexpr llvm::StringLiteral cancel_name = "gloin_task_cancel";
 inline constexpr llvm::StringLiteral collect_name = "gloin_task_join";
 mlir::LLVM::LLVMFunctionType runtime_type(mlir::MLIRContext *, llvm::StringRef);
 mlir::LogicalResult verify(mlir::ModuleOp);

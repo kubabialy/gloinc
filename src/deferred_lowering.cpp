@@ -127,6 +127,13 @@ LogicalResult gloin::ScheduleOp::verify() {
         return emitOpError("requires a bounded executor and the exact deferred signature");
     return success();
 }
+LogicalResult gloin::CancelOp::verify() {
+    auto take = getHandle().getDefiningOp<ResultValueOp>();
+    auto launch = take ? take.getOutcome().getDefiningOp<ScheduleOp>() : ScheduleOp{};
+    if (!launch || launch.getExecutor() != getExecutor())
+        return emitOpError("requires cancellation on the scheduling executor");
+    return success();
+}
 LogicalResult gloin::CollectOp::verify() {
     auto take = getHandle().getDefiningOp<ResultValueOp>();
     auto launch = take ? take.getOutcome().getDefiningOp<ScheduleOp>() : ScheduleOp{};
@@ -302,7 +309,28 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
         }
     }
     start->eraseArguments([](BlockArgument) { return true; });
+    auto *enter = new Block();
+    auto *cancelled = new Block();
+    body.push_back(enter);
+    body.push_back(cancelled);
     b.setInsertionPointToEnd(dispatch);
+    auto missingRequest = b.create<LLVM::ICmpOp>(
+        loc, LLVM::ICmpPredicate::eq, dispatch->getArgument(3), b.create<LLVM::ZeroOp>(loc, ptr));
+    b.create<cf::CondBranchOp>(loc, missingRequest, cancelled, ValueRange{}, enter, ValueRange{});
+    b.setInsertionPointToEnd(cancelled);
+    auto chunkType = record(b, {b.getI64Type(), LLVM::LLVMArrayType::get(b.getI8Type(), 256)});
+    auto replyType = record(b, {b.getI1Type(), chunkType, error});
+    auto failureReply = b.create<LLVM::LoadOp>(loc, replyType, dispatch->getArgument(4));
+    auto detail = b.create<LLVM::ExtractValueOp>(loc, failureReply, ArrayRef<int64_t>{2});
+    Value failed = b.create<LLVM::ZeroOp>(loc, completion);
+    failed = b.create<LLVM::InsertValueOp>(
+        loc, failed, b.create<LLVM::ConstantOp>(loc, b.getI1Type(), 1), ArrayRef<int64_t>{0});
+    failed = b.create<LLVM::InsertValueOp>(
+        loc, failed, detail,
+        ArrayRef<int64_t>{static_cast<int64_t>(completion.getBody().size() - 1)});
+    b.create<LLVM::StoreOp>(loc, failed, dispatch->getArgument(1));
+    b.create<LLVM::ReturnOp>(loc, ValueRange{b.create<LLVM::ConstantOp>(loc, b.getI32Type(), 0)});
+    b.setInsertionPointToEnd(enter);
     if (resume) {
         auto null = b.create<LLVM::ZeroOp>(loc, ptr);
         auto fresh =
@@ -335,6 +363,8 @@ LLVM::LLVMFunctionType gloin::tasks::runtime_type(MLIRContext *ctx, StringRef na
     auto v = LLVM::LLVMVoidType::get(ctx);
     if (name == schedule_name)
         return LLVM::LLVMFunctionType::get(v, {ptr, ptr, ptr, ptr, n, n, n}, false);
+    if (name == cancel_name)
+        return LLVM::LLVMFunctionType::get(v, {ptr, ptr}, false);
     assert(name == collect_name);
     return LLVM::LLVMFunctionType::get(v, {ptr, ptr, ptr, n}, false);
 }
@@ -418,6 +448,15 @@ LogicalResult gloin::tasks::lower(ModuleOp module) {
             schedule.getHandle().replaceAllUsesWith(
                 as_source(b, loc, loaded, schedule.getHandle().getType()));
             schedule.erase();
+        } else if (auto cancel = dyn_cast<CancelOp>(use)) {
+            auto f = runtime(module, cancel_name);
+            if (!f)
+                return WalkResult::interrupt();
+            b.setInsertionPoint(use);
+            b.create<LLVM::CallOp>(loc, f,
+                                   ValueRange{as_layout(b, loc, cancel.getExecutor(), ptr),
+                                              as_layout(b, loc, cancel.getHandle(), ptr)});
+            cancel.erase();
         } else if (auto collect = dyn_cast<CollectOp>(use)) {
             b.setInsertionPoint(use);
             auto completion = collect.getLayoutType();

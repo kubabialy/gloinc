@@ -19,3 +19,4 @@ def pub const CLOSED: i32            = 13;
 def pub const WOULD_BLOCK: i32       = 14; // Nonblocking operation needs readiness; retry later.
 def pub const IN_PROGRESS: i32       = 15; // Nonblocking connection has not completed.
 def pub const TIMED_OUT: i32         = 16; // A timed readiness wait expired.
+def pub const CANCELLED: i32         = 17; // The owner cancelled the deferred task.

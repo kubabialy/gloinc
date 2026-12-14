@@ -20,6 +20,7 @@ struct ReadReply {
     uint64_t length;
     int32_t code, os_error;
 };
+// A null request asks the adapter to publish the failure in reply as its typed result.
 // 0 completes, 1 requests a read. A non-null reply enters the continuation.
 using Step = int32_t (*)(const void *args, void *result, void *saved, ReadRequest *request,
                          const ReadReply *reply);
@@ -39,13 +40,14 @@ class Driver {
     const void *reference() const { return address; }
     bool matches(const void *ref) const { return ref == address && *address == capability; }
     uint64_t connection_key() const;
-    // Transfer ownership only on success. A pending read keeps its connection open.
+    // Transfer ownership only on success. Closing retires the key and wakes any pending read.
     int32_t attach(int fd, uint64_t &key);
     int32_t close_connection(uint64_t key);
     int32_t accept_connection(int listener, uint64_t &key, int32_t &os);
     bool empty() const;
     void schedule(workers::Launch *out, Step step, const void *args, size_t args_size,
                   size_t saved_size, size_t result_size);
+    void cancel(void *handle);
     void join(void *handle, void *result, size_t size);
 
   private:
@@ -58,6 +60,7 @@ class Driver {
     Connection *lookup(uint64_t key);
     static Continuation run(void *frame, Wake wake) noexcept;
     bool read(Record &record, Connection *connection);
+    void wake_reader(Connection &connection);
     void poll_read(int timeout);
     const uint64_t capability;
     const uint64_t *const address;
@@ -81,3 +84,4 @@ extern "C" int32_t gloin_task_close(uint64_t *owner);
 extern "C" int32_t gloin_task_accept(const void *exec, int32_t listener, uint64_t *key,
                                      int32_t *os);
 extern "C" int32_t gloin_task_disconnect(const void *exec, uint64_t key);
+extern "C" void gloin_task_cancel(const void *exec, void *handle);

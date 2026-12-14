@@ -267,21 +267,18 @@ TEST(ExecutorRuntimeTest, ReadsRemainIndependentAcrossConnectionSlots) {
     int value;
     driver.join(duplicate.handle, &value, sizeof(value));
     EXPECT_EQ(value, -GLOIN_STD_IN_PROGRESS);
-    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_IN_PROGRESS);
-    EXPECT_EQ(driver.close_connection(b), GLOIN_STD_IN_PROGRESS);
     ASSERT_EQ(send(second.sockets[1], "B", 1, 0), 1);
     driver.join(right.handle, &value, sizeof(value));
     EXPECT_EQ(value, 'B');
-    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_IN_PROGRESS);
     EXPECT_EQ(driver.close_connection(b), GLOIN_STD_OK);
-    ASSERT_EQ(send(first.sockets[1], "A", 1, 0), 1);
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_OK);
     driver.join(left.handle, &value, sizeof(value));
-    EXPECT_EQ(value, 'A');
+    EXPECT_EQ(value, -GLOIN_STD_CLOSED);
     ASSERT_EQ(driver.attach(std::exchange(second.sockets[1], -1), extra), GLOIN_STD_OK);
     EXPECT_NE(extra, b);
     EXPECT_EQ(driver.close_connection(b), GLOIN_STD_CLOSED);
     EXPECT_EQ(driver.close_connection(extra), GLOIN_STD_OK);
-    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_OK);
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_CLOSED);
     EXPECT_TRUE(driver.empty());
 }
 

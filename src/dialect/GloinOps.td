@@ -721,6 +721,10 @@ def ScheduleOp : Gloin_Op<"schedule"> {
     let results = (outs GloinResult:$handle);
     let hasVerifier = 1;
 }
+def CancelOp : Gloin_Op<"cancel"> {
+    let arguments = (ins GloinPointer:$executor, GloinDeferred:$handle);
+    let hasVerifier = 1;
+}
 def CollectOp : Gloin_Op<"collect"> {
     let arguments = (ins GloinPointer:$executor, GloinDeferred:$handle, TypeAttr:$layout_type);
     let results = (outs GloinResult:$result);

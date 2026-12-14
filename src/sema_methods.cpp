@@ -198,7 +198,8 @@ std::shared_ptr<Type> Sema::check_method_call(const CallExpression *call, bool &
     }
     if (auto *id = dynamic_cast<const Identifier *>(member->left.get())) {
         auto *binding = current_scope->resolve(id->value);
-        if (binding && name->value == "drive_and_join" && executor_ref(binding->type)) {
+        if (binding && (name->value == "drive_and_join" || name->value == "cancel") &&
+            executor_ref(binding->type)) {
             handled = true;
             auto *owner = call->arguments.size() == 1
                               ? dynamic_cast<const Identifier *>(call->arguments[0].get())
@@ -206,12 +207,16 @@ std::shared_ptr<Type> Sema::check_method_call(const CallExpression *call, bool &
             auto *symbol = owner ? current_scope->resolve(owner->value) : nullptr;
             auto *handle = symbol ? dynamic_cast<ThreadHandleType *>(symbol->type.get()) : nullptr;
             if (!handle || !handle->deferred || !check_expression(id)) {
-                log_error("drive_and_join requires a named deferred handle");
+                log_error(name->value + " requires a named deferred handle");
                 return nullptr;
             }
             worker_owner_uses.insert(owner);
             if (!check_expression(owner))
                 return nullptr;
+            if (name->value == "cancel") {
+                recording->cancellations.insert(call);
+                return get_builtin_type("void");
+            }
             recording->collections.insert(call);
             return std::make_shared<ResultType>(handle->payload);
         }
