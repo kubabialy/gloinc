@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-The current source definitions and CTest discovery contain **1309 tests**:
+CTest discovers **1309 tests on Linux** and **1310 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -46,7 +46,7 @@ The current source definitions and CTest discovery contain **1309 tests**:
 | ArrayStringTest | 4 |
 | UnlessTest | 1 |
 | JitRunnerTest | 18 |
-| CliTest | 35 |
+| CliTest | 35 on Linux, 36 on Apple Silicon (includes Mach-O deployment target coverage) |
 | StandardModuleTest | 17 |
 | StandardLibraryTest | 26 |
 | StringLibraryTest | 22 |
@@ -231,7 +231,9 @@ in the repeated-array, packed-bounds, integer conversion, TCP server framing and
 buffered TLS matrices. CTest schedules those cases individually, plus the two
 native float-array drivers in sanitizer builds. Child and test time limits still apply.
 Individual compiler invocations allow ten seconds normally or 30 seconds under
-sanitizers. The HTTP compiler/API
+sanitizers. On Linux ARM64, the repeated-array JIT invocation has a 20-second
+minimum budget because it has timed out even in serial runs. The ordinary
+30-second CTest limit still covers the full release-build case. The HTTP compiler/API
 fixtures allow 60 seconds per compiler invocation and 150 seconds per CTest
 case on both platforms. JIT compilation of the complete module can exceed the
 ordinary ten-second harness budget under parallel load, including cold relocated

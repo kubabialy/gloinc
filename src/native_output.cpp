@@ -1,5 +1,6 @@
 #include "native_output.h"
 #include "compilation_timings.h"
+#include "stdlib_abi.h"
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Export.h"
@@ -18,6 +19,7 @@
 #include "llvm/Support/Program.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetMachine.h"
+#include <cstdlib>
 #include <unistd.h>
 
 namespace {
@@ -47,6 +49,39 @@ llvm::InlineAdvisor *bounded_inliner(llvm::Module &module,
 void error(Diagnostics &diagnostics, const std::string &message) {
     diagnostics.error(DiagnosticStage::Execution, {}, message);
 }
+
+#if defined(__APPLE__) && defined(__aarch64__)
+bool uses_runtime_group(const llvm::Module &module, StandardPrimitive first, StandardPrimitive last) {
+    for (size_t i = static_cast<size_t>(first); i <= static_cast<size_t>(last); ++i) {
+        const auto *function = module.getFunction(standard_runtime_names[i]);
+        if (function && function->isDeclaration() && !function->use_empty())
+            return true;
+    }
+    return false;
+}
+
+std::optional<llvm::VersionTuple> macos_deployment_target() {
+    const char *setting = std::getenv("MACOSX_DEPLOYMENT_TARGET");
+    if (!setting || !*setting) {
+        constexpr unsigned minimum = __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__;
+        return llvm::VersionTuple(minimum / 10000, minimum / 100 % 100, minimum % 100);
+    }
+
+    // LC_BUILD_VERSION encodes the minimum as 16:8:8 bits. Parse before
+    // narrowing so an oversized component cannot wrap to an older target.
+    llvm::SmallVector<llvm::StringRef, 3> components;
+    llvm::StringRef(setting).split(components, '.', 3);
+    unsigned version[3]{};
+    if (components.size() > 3)
+        return std::nullopt;
+    for (size_t i = 0; i < components.size(); ++i)
+        if (components[i].getAsInteger(10, version[i]) || version[i] > (i == 0 ? 65535u : 255u))
+            return std::nullopt;
+    if (version[0] < 11)
+        return std::nullopt;
+    return llvm::VersionTuple(version[0], version[1], version[2]);
+}
+#endif
 
 bool add_native_entry(llvm::Module &module, Diagnostics &diagnostics) {
     if (module.getFunction("gloin_process_arguments_push") ||
@@ -120,7 +155,15 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
         error(diagnostics, llvm::toString(builder.takeError()));
         return false;
     }
-#if defined(__linux__)
+#if defined(__APPLE__)
+    const auto minimum = macos_deployment_target();
+    if (!minimum) {
+        error(diagnostics, "Invalid MACOSX_DEPLOYMENT_TARGET for Apple Silicon macOS");
+        return false;
+    }
+    const auto deployment_version = minimum->getAsString();
+    builder->getTargetTriple().setOSName("macosx" + deployment_version);
+#elif defined(__linux__)
     // Linux toolchains link PIE executables by default. The emitted object must
     // also work when users link --emit-object with their ordinary compiler.
     builder->setRelocationModel(llvm::Reloc::PIC_);
@@ -193,6 +236,14 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
     }
     if (timings)
         timings->snapshot("optimized_llvm_ir", *translated);
+#if defined(__APPLE__)
+    // Darwin checks dylib minimum versions before stripping unused libraries.
+    // Only the TLS and packet runtime archive members need OpenSSL.
+    const bool uses_tls = uses_runtime_group(*translated, StandardPrimitive::NetTlsCreate,
+                                             StandardPrimitive::NetTlsBufferDrain);
+    const bool uses_packets = uses_runtime_group(*translated, StandardPrimitive::NetTunOpen,
+                                                 StandardPrimitive::NetIsn6Next);
+#endif
     CompilationTimings::Stage emission(timings, "object_emission");
     llvm::SmallString<256> object_path;
     const std::string object_output = kind == NativeOutput::Object ? output : output + ".o";
@@ -249,17 +300,19 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
     const std::string ssl_arg = GLOIN_OPENSSL_SSL_LIBRARY;
     const std::string crypto_arg = GLOIN_OPENSSL_CRYPTO_LIBRARY;
     llvm::SmallVector<llvm::StringRef> args{linker, object_arg, runtime_arg};
-#if defined(__linux__)
-    args.push_back("-pthread");
-    args.push_back("-Wl,--as-needed");
-#endif
-    args.push_back(ssl_arg);
-    args.push_back(crypto_arg);
 #if defined(__APPLE__)
-    // Ordinary programs do not need a TLS runtime dependency. Keep OpenSSL
-    // only when the static TLS runtime object is actually pulled into the link.
+    const std::string deployment_arg = "-mmacosx-version-min=" + deployment_version;
+    args.push_back(deployment_arg);
+    if (uses_tls)
+        args.push_back(ssl_arg);
+    if (uses_tls || uses_packets)
+        args.push_back(crypto_arg);
     args.push_back("-Wl,-dead_strip_dylibs");
 #elif defined(__linux__)
+    args.push_back("-pthread");
+    args.push_back("-Wl,--as-needed");
+    args.push_back(ssl_arg);
+    args.push_back(crypto_arg);
     args.push_back("-Wl,--no-as-needed");
 #endif
 #if GLOIN_NATIVE_SANITIZED
