@@ -1,5 +1,6 @@
 #include "deferred_lowering.h"
 #include "dialect/GloinDialect.h"
+#include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
@@ -53,7 +54,60 @@ struct Suspension {
     AwaitReadOp wait;
     SmallVector<Value> saved;
     SmallVector<StackAllocOp> resume_allocations;
+    SmallVector<Value> frame_values;
+    bool in_cfg = false;
 };
+
+bool privateStorage(Value address) {
+    for (auto &use : address.getUses()) {
+        auto *op = use.getOwner();
+        if (isa<LoadOp>(op) || (isa<StoreOp>(op) && use.getOperandNumber() == 1) ||
+            (isa<ToLayoutOp>(op) && op->use_empty()))
+            continue;
+        if (isa<ArrayElementAddressOp>(op) && use.getOperandNumber() == 0 &&
+            privateStorage(op->getResult(0)))
+            continue;
+        return false;
+    }
+    return true;
+}
+
+// The resume edge bypasses definitions that ran on the previous native stack.
+// Keep live scalar values and private, transfer-safe local storage in the frame.
+// Captured function arguments already have stable executor-owned storage.
+LogicalResult inspectCFG(func::FuncOp fn, Suspension &plan) {
+    Liveness analysis(fn);
+    auto *info = analysis.getLiveness(plan.wait->getBlock());
+    auto live = info->currentlyLiveValues(plan.wait);
+    auto check = [&](Value v) -> LogicalResult {
+        if (v == plan.wait.getReply() || !live.contains(v) ||
+            (!info->isLiveOut(v) && analysis.isDeadAfter(v, plan.wait)))
+            return success();
+        if (auto allocation = v.getDefiningOp<StackAllocOp>()) {
+            llvm::SmallDenseSet<Type> seen;
+            if (copyable(allocation.getSourceType(), fn->getParentOfType<ModuleOp>(), seen) &&
+                privateStorage(v)) {
+                plan.frame_values.push_back(v);
+                return success();
+            }
+        } else if (isa<IntegerType, FloatType>(v.getType())) {
+            plan.frame_values.push_back(v);
+            return success();
+        }
+        return plan.wait.emitOpError("unsupported value or borrowed storage live across await");
+    };
+    for (auto &block : fn.getBody()) {
+        if (&block != &fn.front())
+            for (auto arg : block.getArguments())
+                if (failed(check(arg)))
+                    return failure();
+        for (auto &op : block)
+            for (auto v : op.getResults())
+                if (failed(check(v)))
+                    return failure();
+    }
+    return success();
+}
 
 LogicalResult inspect(func::FuncOp fn, Suspension &plan) {
     auto module = fn->getParentOfType<ModuleOp>();
@@ -72,8 +126,9 @@ LogicalResult inspect(func::FuncOp fn, Suspension &plan) {
           }).wasInterrupted())
         return failure();
     auto waits = fn.walk([&](AwaitReadOp op) -> WalkResult {
-        if (plan.wait || op->getBlock() != &fn.getBody().front())
-            return op.emitOpError("the first deferred subset allows one await in the entry block");
+        if (plan.wait || op->getParentRegion() != &fn.getBody())
+            return op.emitOpError(
+                "a deferred body supports one lexical await in its control-flow graph");
         plan.wait = op;
         return WalkResult::advance();
     });
@@ -81,6 +136,9 @@ LogicalResult inspect(func::FuncOp fn, Suspension &plan) {
         return failure();
     if (!plan.wait)
         return success();
+    plan.in_cfg = plan.wait->getBlock() != &fn.front();
+    if (plan.in_cfg)
+        return inspectCFG(fn, plan);
     auto inspect_value = [&](Value v) -> LogicalResult {
         if (!llvm::any_of(v.getUses(), [&](OpOperand &use) { return after(plan.wait, use); }))
             return success();
@@ -213,6 +271,10 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
     SmallVector<Type> spills;
     for (auto v : plan.saved)
         spills.push_back(v.getType());
+    for (auto v : plan.frame_values) {
+        auto a = v.getDefiningOp<StackAllocOp>();
+        spills.push_back(a ? a.getElementType() : v.getType());
+    }
     auto saved = record(b, spills);
     bool fallible = fn.getFunctionType().getNumResults() &&
                     isa<GloinResultType>(fn.getFunctionType().getResult(0));
@@ -255,13 +317,33 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
     Block *resume = nullptr;
     if (auto wait = plan.wait) {
         auto wloc = wait.getLoc();
-        resume = start->splitBlock(Block::iterator(wait));
-        b.setInsertionPointToEnd(start);
+        auto *suspend = wait->getBlock();
+        resume = suspend->splitBlock(Block::iterator(wait));
+        for (auto [i, v] : llvm::enumerate(plan.frame_values)) {
+            b.setInsertionPointToEnd(dispatch);
+            Value field = b.create<LLVM::GEPOp>(wloc, ptr, saved, dispatch->getArgument(2),
+                                                ArrayRef<LLVM::GEPArg>{0, static_cast<int32_t>(i)});
+            if (auto allocation = v.getDefiningOp<StackAllocOp>()) {
+                v.replaceAllUsesWith(as_source(b, wloc, field, v.getType()));
+                allocation.erase();
+            } else {
+                for (auto &use : llvm::make_early_inc_range(v.getUses())) {
+                    b.setInsertionPoint(use.getOwner());
+                    use.set(b.create<LLVM::LoadOp>(wloc, v.getType(), field));
+                }
+                if (auto *definition = v.getDefiningOp())
+                    b.setInsertionPointAfter(definition);
+                else
+                    b.setInsertionPointToStart(cast<BlockArgument>(v).getOwner());
+                b.create<LLVM::StoreOp>(wloc, v, field);
+            }
+        }
+        b.setInsertionPointToEnd(suspend);
         Value savedValues = b.create<LLVM::ZeroOp>(wloc, saved);
         for (auto [i, v] : llvm::enumerate(plan.saved))
             savedValues = b.create<LLVM::InsertValueOp>(wloc, savedValues, v,
                                                         ArrayRef<int64_t>{static_cast<int64_t>(i)});
-        if (!spills.empty())
+        if (!plan.saved.empty())
             b.create<LLVM::StoreOp>(wloc, savedValues, dispatch->getArgument(2));
         auto instant = record(b, {b.getI64Type()});
         auto deadline = record(b, {instant, instant});
@@ -276,7 +358,7 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
         b.create<LLVM::ReturnOp>(wloc, ValueRange{pending});
 
         b.setInsertionPoint(wait);
-        if (!spills.empty()) {
+        if (!plan.saved.empty()) {
             Value snapshot = b.create<LLVM::LoadOp>(wloc, saved, dispatch->getArgument(2));
             for (auto [i, v] : llvm::enumerate(plan.saved)) {
                 Value restored = b.create<LLVM::ExtractValueOp>(
@@ -299,7 +381,7 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
         wait.erase();
     }
 
-    b.setInsertionPointToStart(start);
+    b.setInsertionPointToStart(plan.in_cfg ? dispatch : start);
     if (!args.empty()) {
         Value captured = b.create<LLVM::LoadOp>(loc, arguments, dispatch->getArgument(0));
         for (auto [i, arg] : llvm::enumerate(start->getArguments())) {

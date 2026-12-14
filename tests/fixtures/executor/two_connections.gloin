@@ -117,6 +117,43 @@ def check_ready(exec: &const task.Executor) -> bool {
     return finished && late.value == 7;
 }
 
+def deferred read_pair(key: net.ConnectionKey, deadline: time.Deadline, base: u32) -> result<u32> {
+    def scale: u32     = base + 1;
+    def mut count: u32 = 0;
+    def mut value: u32 = 0;
+
+    while count < 2 {
+        def chunk: result<net.ReadChunk> = await net.read(key, deadline);
+        if chunk.erroneous { return chunk.error; }
+        if chunk.value.count != 1 { return error("expected fragmented input"); }
+
+        def byte: result<u32> = u32(chunk.value.bytes[0]);
+        if byte.erroneous { return byte.error; }
+
+        value = value * scale + byte.value;
+        count = count + 1;
+    }
+
+    return value;
+}
+
+// A FIFO marker runs after the first read and before the second byte is sent.
+def fragmented(exec: &const task.Executor, key: net.ConnectionKey, peer: &net.Socket, deadline: time.Deadline) -> bool {
+    if !send_byte(peer, 48) { return false; }
+
+    def started: result<task.Deferred<u32>> = schedule(exec, read_pair(key, deadline, 255));
+    if started.erroneous { return false; }
+
+    def reader: task.Deferred<u32> = started.value;
+    def marked: bool               = parked(exec);
+    def sent: bool                 = send_byte(peer, 162);
+    def sample: result<u32>        = exec.drive_and_join(reader);
+
+    if sample.erroneous { return false; }
+
+    return marked && sent && sample.value == 12450;
+}
+
 def connect_client(peer: &net.Socket, address: net.Address) -> bool {
     def started: result<bool> = peer.connect(address);
     if started.erroneous { return false; }
@@ -176,6 +213,7 @@ def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, 
     }
 
     def b: net.ConnectionKey = r.value;
+    def fragmented_ok: bool  = fragmented(exec, a, left, until.value);
     def mut code: i32        = exchange(exec, a, b, left, right, until.value, 0);
 
     if code == 0 { code = exchange(exec, a, b, left, right, until.value, 1); }
@@ -192,7 +230,7 @@ def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, 
         if closed_a.error.code != status.CLOSED { return 19; }
     }
 
-    if failed_b { return 20; }
+    if failed_b || !fragmented_ok { return 20; }
 
     return code;
 }

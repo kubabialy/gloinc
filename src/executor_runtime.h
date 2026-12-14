@@ -27,6 +27,7 @@ struct Wake {
 struct Continuation {
     using Step = Continuation (*)(void *frame, Wake wake) noexcept;
     Step resume = nullptr;
+    bool ready = false; // A buffered reply can resume on the next FIFO turn.
 };
 
 class Executor {

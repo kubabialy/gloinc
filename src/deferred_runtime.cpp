@@ -222,16 +222,11 @@ Continuation Driver::run(void *frame, Wake wake) noexcept {
         r->finished = true;
         return {};
     }
-    if (r->resumed)
-        std::abort(); // Verified single suspension point per frame.
     r->resumed = true;
+    r->reply = {}; // Every short read owns a fresh, zero-filled chunk.
     auto *connection = r->driver->lookup(r->request.connection);
-    if (r->driver->read(*r, connection)) {
-        if (invoke(&r->reply) != 0)
-            std::abort();
-        r->finished = true;
-        return {};
-    }
+    if (r->driver->read(*r, connection))
+        return {run, true};
     r->wake = wake;
     connection->pending = r;
     ++r->driver->waiting;
