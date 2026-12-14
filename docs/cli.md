@@ -53,6 +53,13 @@ Native output requires `main() -> i32`; object output requires `-o PATH`.
 Native output defaults to `-O0`. `-O2` runs LLVM's standard O2 IR pipeline
 before optimized target code generation. Optimization flags apply only to
 native object and executable output.
+
+On Apple Silicon, both modes record the minimum macOS version used to build
+`gloinc`. Set `MACOSX_DEPLOYMENT_TARGET` to override it, for example
+`MACOSX_DEPLOYMENT_TARGET=15.0 gloinc -O2 -o hello hello.gloin`. The compiler
+uses the same version for object emission and the executable link. To deploy to
+an older macOS, the runtime and linked libraries must also support that version.
+
 The 0.2.0 compiler bounds optional inlining into large callers to control
 optimized build cost; see [checked arithmetic and inlining](lowering.md#checked-integer-simplification-and-overflow-020-perf-005)
 for the policy and its trade-offs. Published 0.1.0 predates this limit.
