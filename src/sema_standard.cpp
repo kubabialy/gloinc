@@ -41,7 +41,22 @@ std::shared_ptr<Type> Sema::check_standard_primitive(const CallExpression *call,
     auto byte_pointer = std::make_shared<PointerType>(get_builtin_type("u8"), true, false);
     if (kind == StandardPrimitive::HashmapMask)
         parameters = {get_builtin_type("i64"), get_builtin_type("i64")};
-    else if (kind == StandardPrimitive::TimeMonotonic)
+    else if (kind == StandardPrimitive::TaskOpen)
+        parameters = {reference("u64"), get_builtin_type("u16"), get_builtin_type("u64"),
+                      get_builtin_type("u16")};
+    else if (kind == StandardPrimitive::TaskClose)
+        parameters = {reference("u64")};
+    else if (kind == StandardPrimitive::TaskAccept || kind == StandardPrimitive::TaskDisconnect) {
+        auto executor = standard_record("task", "Executor");
+        if (!executor)
+            return nullptr;
+        parameters = {std::make_shared<PointerType>(executor, false, true)};
+        if (kind == StandardPrimitive::TaskAccept)
+            parameters.insert(parameters.end(),
+                              {get_builtin_type("i32"), reference("u64"), reference("i32")});
+        else
+            parameters.push_back(get_builtin_type("u64"));
+    } else if (kind == StandardPrimitive::TimeMonotonic)
         parameters = {reference("u64"), reference("i32")};
     else if (kind == StandardPrimitive::RandomSplitMix64)
         parameters = {reference("u64")};

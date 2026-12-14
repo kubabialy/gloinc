@@ -1,5 +1,26 @@
-// An embedder lends its executor to a Gloin driver as &const task.Executor.
-// Admission checks the identity of the active executor before reserving a frame.
+import "@status";
+
+// Open the owner in its final local storage and lend it to a synchronous driver.
+// Collect all tasks and close all connections before closing the executor.
 def pub struct Executor {
-    def reserved: u8,
+    def mut identity: u64,
+
+    def pub static closed() -> Executor {
+        return Executor { identity: 0 };
+    }
+
+    def pub open(self: &Executor, frames: u16, frame_bytes: u64, sockets: u16) -> result<void> {
+        def code: i32 = __task_open(&self.identity, frames, frame_bytes, sockets);
+        if code != status.OK { return error("cannot open executor", code, 0); }
+
+        return;
+    }
+
+    def pub close(self: &Executor) -> result<void> {
+        def code: i32 = __task_close(&self.identity);
+        if code != status.OK { return error("cannot close executor", code, 0); }
+
+        return;
+    }
+
 }

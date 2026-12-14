@@ -2,6 +2,7 @@
 #include "executor_runtime.h"
 #include "net_runtime.h"
 #include "stdlib_runtime.h"
+#include "time_runtime.h"
 #include <cerrno>
 #include <gtest/gtest.h>
 #include <string>
@@ -222,7 +223,8 @@ TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRe
     gloin_task_schedule(&a, &copied, reader, &key, sizeof(key), sizeof(int), sizeof(int));
     ASSERT_TRUE(a.failed);
     EXPECT_EQ(a.code, GLOIN_STD_INVALID);
-    gloin_task_schedule(&a, driver.reference(), reader, &key, sizeof(key), sizeof(int), sizeof(int));
+    gloin_task_schedule(&a, driver.reference(), reader, &key, sizeof(key), sizeof(int),
+                        sizeof(int));
     gloin_task_schedule(&b, driver.reference(), marker_step, nullptr, 0, 0, sizeof(int));
     ASSERT_FALSE(a.failed);
     ASSERT_FALSE(b.failed);
@@ -233,4 +235,80 @@ TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRe
     ASSERT_EQ(send(peer.sockets[1], &byte, 1, 0), 1);
     gloin_task_join(driver.reference(), a.handle, &value, sizeof(value));
     EXPECT_EQ(value, 42);
+}
+
+TEST(ExecutorRuntimeTest, ReadsRemainIndependentAcrossConnectionSlots) {
+    Peer first, second;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, first.sockets), 0);
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, second.sockets), 0);
+    Driver driver(Driver::Limits{3, 512, 2});
+    uint64_t a = 0, b = 0, extra = 0;
+    ASSERT_EQ(driver.attach(std::exchange(first.sockets[0], -1), a), GLOIN_STD_OK);
+    ASSERT_EQ(driver.attach(std::exchange(second.sockets[0], -1), b), GLOIN_STD_OK);
+    EXPECT_EQ(driver.attach(first.sockets[1], extra), GLOIN_STD_WOULD_BLOCK);
+    uint64_t start = 0;
+    int32_t os = 0;
+    ASSERT_EQ(gloin_time_monotonic(&start, &os), GLOIN_STD_OK);
+    ReadRequest read_a{a, start, start + 5000000000}, read_b{b, read_a.start, read_a.end};
+    auto step = [](const void *args, void *result, void *, ReadRequest *req,
+                   const ReadReply *reply) -> int32_t {
+        if (!reply) {
+            *req = *static_cast<const ReadRequest *>(args);
+            return 1;
+        }
+        *static_cast<int *>(result) = reply->failed ? -reply->code : reply->value.bytes[0];
+        return 0;
+    };
+    gloin::workers::Launch left{}, right{}, duplicate{};
+    driver.schedule(&left, step, &read_a, sizeof(read_a), 0, sizeof(int));
+    driver.schedule(&right, step, &read_b, sizeof(read_b), 0, sizeof(int));
+    driver.schedule(&duplicate, step, &read_a, sizeof(read_a), 0, sizeof(int));
+    ASSERT_FALSE(left.failed || right.failed || duplicate.failed);
+    int value;
+    driver.join(duplicate.handle, &value, sizeof(value));
+    EXPECT_EQ(value, -GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(driver.close_connection(b), GLOIN_STD_IN_PROGRESS);
+    ASSERT_EQ(send(second.sockets[1], "B", 1, 0), 1);
+    driver.join(right.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 'B');
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(driver.close_connection(b), GLOIN_STD_OK);
+    ASSERT_EQ(send(first.sockets[1], "A", 1, 0), 1);
+    driver.join(left.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 'A');
+    ASSERT_EQ(driver.attach(std::exchange(second.sockets[1], -1), extra), GLOIN_STD_OK);
+    EXPECT_NE(extra, b);
+    EXPECT_EQ(driver.close_connection(b), GLOIN_STD_CLOSED);
+    EXPECT_EQ(driver.close_connection(extra), GLOIN_STD_OK);
+    EXPECT_EQ(driver.close_connection(a), GLOIN_STD_OK);
+    EXPECT_TRUE(driver.empty());
+}
+
+TEST(ExecutorRuntimeTest, LocalOwnerClosesOnlyAfterCollectionAndCanReopen) {
+    uint64_t owner = 0, other = 0;
+    EXPECT_EQ(gloin_task_open(&owner, 0, 256, 0), GLOIN_STD_INVALID);
+    ASSERT_EQ(gloin_task_open(&owner, 1, 256, 0), GLOIN_STD_OK);
+    auto previous = owner;
+    uint64_t copy = owner;
+    EXPECT_EQ(gloin_task_close(&copy), GLOIN_STD_INVALID);
+    EXPECT_EQ(gloin_task_open(&other, 1, 256, 0), GLOIN_STD_IN_PROGRESS);
+    std::thread foreign([&] { EXPECT_EQ(gloin_task_close(&owner), GLOIN_STD_INVALID); });
+    foreign.join();
+    auto finish = [](const void *, void *out, void *, ReadRequest *, const ReadReply *) -> int32_t {
+        *static_cast<int *>(out) = 42;
+        return 0;
+    };
+    gloin::workers::Launch receipt{};
+    gloin_task_schedule(&receipt, &owner, finish, nullptr, 0, 0, sizeof(int));
+    ASSERT_FALSE(receipt.failed);
+    EXPECT_EQ(gloin_task_close(&owner), GLOIN_STD_IN_PROGRESS);
+    int value;
+    gloin_task_join(&owner, receipt.handle, &value, sizeof(value));
+    EXPECT_EQ(value, 42);
+    EXPECT_EQ(gloin_task_close(&owner), GLOIN_STD_OK);
+    EXPECT_EQ(gloin_task_close(&owner), GLOIN_STD_INVALID);
+    ASSERT_EQ(gloin_task_open(&owner, 1, 256, 0), GLOIN_STD_OK);
+    EXPECT_NE(owner, previous);
+    EXPECT_EQ(gloin_task_close(&owner), GLOIN_STD_OK);
 }

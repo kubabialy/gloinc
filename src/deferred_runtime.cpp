@@ -1,4 +1,5 @@
 #include "deferred_runtime.h"
+#include "net_runtime.h"
 #include "stdlib_runtime.h"
 #include "time_runtime.h"
 #include <algorithm>
@@ -14,6 +15,8 @@
 namespace gloin::tasks {
 namespace {
 thread_local Driver *active;
+// Source-owned executors are bound to their original local and opening generation.
+thread_local std::unique_ptr<Driver> owned;
 std::atomic<uint64_t> next_key{1};
 constexpr size_t alignment = alignof(std::max_align_t);
 static_assert(sizeof(ReadRequest) == 24 && offsetof(ReadRequest, start) == 8 &&
@@ -54,19 +57,76 @@ struct Driver::Record {
     bool resumed = false;
 };
 
-Driver::Driver(size_t slots, size_t bytes, int connection)
-    : executor(slots, bytes), limit(bytes), socket(connection), key(next_key.fetch_add(1)),
-      previous(active), records(slots) {
-    if (!key)
+Driver::Driver(Limits bounds, uint64_t *owner)
+    : capability(next_key.fetch_add(1)), address(owner ? owner : &capability),
+      executor(bounds.slots, bounds.bytes), limit(bounds.bytes), connections(bounds.connections),
+      pollset(bounds.connections), previous(active), records(bounds.slots) {
+    if (!capability)
         std::abort();
+    if (owner)
+        *owner = capability;
     active = this;
 }
+
+Driver::Driver(size_t slots, size_t bytes, int connection) : Driver(Limits{slots, bytes, 1}) {
+    if (connection >= 0) {
+        uint64_t key;
+        if (attach(connection, key) != GLOIN_STD_OK)
+            std::abort();
+    }
+}
+
 Driver::~Driver() {
     if (active != this)
         std::abort();
     active = previous;
-    if (socket >= 0)
-        close(socket);
+    for (auto &c : connections)
+        if (c.fd >= 0)
+            close(c.fd);
+}
+
+uint64_t Driver::connection_key() const {
+    return connections.empty() ? 0 : connections.front().key;
+}
+
+Driver::Connection *Driver::lookup(uint64_t key) {
+    for (auto &c : connections)
+        if (c.fd >= 0 && c.key == key)
+            return &c;
+    return nullptr;
+}
+
+int32_t Driver::attach(int fd, uint64_t &key) {
+    if (fd < 0)
+        return GLOIN_STD_CLOSED;
+    for (auto &c : connections) {
+        if (c.fd >= 0)
+            continue;
+        const auto fresh = next_key.fetch_add(1);
+        if (!fresh)
+            std::abort();
+        c = {fd, fresh, nullptr};
+        key = fresh;
+        return GLOIN_STD_OK;
+    }
+    return GLOIN_STD_WOULD_BLOCK;
+}
+
+int32_t Driver::close_connection(uint64_t key) {
+    auto *c = lookup(key);
+    if (!c)
+        return GLOIN_STD_CLOSED;
+    if (c->pending)
+        return GLOIN_STD_IN_PROGRESS;
+    int fd = c->fd;
+    *c = {};
+    return close(fd) == 0 ? GLOIN_STD_OK : GLOIN_STD_IO_ERROR;
+}
+
+bool Driver::empty() const {
+    return std::none_of(records.begin(), records.end(), [](const Record &r) { return r.driver; }) &&
+           std::none_of(connections.begin(), connections.end(),
+                        [](const Connection &c) { return c.fd >= 0; });
 }
 
 void Driver::schedule(workers::Launch *out, Step step, const void *args, size_t args_size,
@@ -115,13 +175,13 @@ void Driver::schedule(workers::Launch *out, Step step, const void *args, size_t 
 }
 
 // Returns false only for a pending read. Re-check the absolute deadline on every attempt.
-bool Driver::read(Record &r) {
+bool Driver::read(Record &r, Connection *c) {
     auto &req = r.request;
     uint64_t now = 0;
     int32_t os = 0;
-    if (socket < 0 || req.connection != key)
+    if (!c)
         fail(r.reply, "invalid executor connection", GLOIN_STD_CLOSED);
-    else if (pending && pending != &r)
+    else if (c->pending && c->pending != &r)
         fail(r.reply, "read already pending", GLOIN_STD_IN_PROGRESS);
     else if (auto status = gloin_time_monotonic(&now, &os))
         fail(r.reply, "clock read failed", status, os);
@@ -130,7 +190,7 @@ bool Driver::read(Record &r) {
     else if (now >= req.end)
         fail(r.reply, "read deadline expired", GLOIN_STD_TIMED_OUT);
     else {
-        auto n = recv(socket, r.reply.value.bytes.data(), r.reply.value.bytes.size(), MSG_DONTWAIT);
+        auto n = recv(c->fd, r.reply.value.bytes.data(), r.reply.value.bytes.size(), MSG_DONTWAIT);
         if (n >= 0)
             r.reply.value.count = static_cast<uint64_t>(n);
         else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
@@ -153,39 +213,61 @@ Continuation Driver::run(void *frame, Wake wake) noexcept {
     if (r->resumed)
         std::abort(); // Verified single suspension point per frame.
     r->resumed = true;
-    if (r->driver->read(*r)) {
+    auto *connection = r->driver->lookup(r->request.connection);
+    if (r->driver->read(*r, connection)) {
         if (invoke(&r->reply) != 0)
             std::abort();
         return {};
     }
     r->wake = wake;
-    r->driver->pending = r;
+    connection->pending = r;
+    ++r->driver->waiting;
     return {run};
 }
 
 void Driver::poll_read(int timeout) {
-    auto &r = *pending;
     uint64_t now = 0;
     int32_t os = 0;
-    int32_t clock_status = gloin_time_monotonic(&now, &os);
-    if (clock_status)
-        fail(r.reply, "clock read failed", clock_status, os);
-    else {
-        if (timeout && now >= r.request.start && now < r.request.end)
-            timeout = static_cast<int>(
-                std::min<uint64_t>(INT_MAX, 1 + (r.request.end - now - 1) / 1000000));
+    auto status = gloin_time_monotonic(&now, &os);
+    int wait_ms = timeout ? INT_MAX : 0;
+    size_t count = 0;
+    for (auto &c : connections) {
+        if (!c.pending)
+            continue;
+        pollset[count++] = {c.fd, POLLIN, 0};
+        auto &req = c.pending->request;
+        if (status || now < req.start || now >= req.end)
+            wait_ms = 0;
         else
-            timeout = 0;
-        pollfd fd{socket, POLLIN, 0};
-        int n = poll(&fd, 1, timeout);
-        if (n < 0 && errno != EINTR)
-            fail(r.reply, "socket poll failed", GLOIN_STD_IO_ERROR, errno);
-        else if (!read(r))
-            return;
+            wait_ms =
+                static_cast<int>(std::min<uint64_t>(wait_ms, 1 + (req.end - now - 1) / 1000000));
     }
-    pending = nullptr;
-    if (!executor.wake(r.wake))
-        std::abort();
+    int poll_error = 0;
+    if (!status && poll(pollset.data(), count, wait_ms) < 0 && errno != EINTR)
+        poll_error = errno;
+    if (!status && !poll_error)
+        status = gloin_time_monotonic(&now, &os);
+    size_t index = 0;
+    for (auto &c : connections) {
+        if (!c.pending)
+            continue;
+        const auto events = pollset[index++].revents;
+        auto &r = *c.pending;
+        if (status)
+            fail(r.reply, "clock read failed", status, os);
+        else if (poll_error)
+            fail(r.reply, "socket poll failed", GLOIN_STD_IO_ERROR, poll_error);
+        else {
+            if (!events && now >= r.request.start && now < r.request.end)
+                continue;
+            if (!read(r, &c))
+                continue;
+        }
+        c.pending = nullptr;
+        --waiting;
+        if (!executor.wake(r.wake))
+            std::abort();
+    }
 }
 
 void Driver::join(void *handle, void *result, size_t size) {
@@ -199,7 +281,7 @@ void Driver::join(void *handle, void *result, size_t size) {
         if (code != GLOIN_STD_IN_PROGRESS)
             std::abort();
         code = executor.drive_one();
-        if (pending)
+        if (waiting)
             poll_read(code == GLOIN_STD_WOULD_BLOCK ? -1 : 0);
         else if (code != GLOIN_STD_OK)
             std::abort();
@@ -207,16 +289,68 @@ void Driver::join(void *handle, void *result, size_t size) {
     record->driver = nullptr;
 }
 
+extern "C" int32_t gloin_task_open(uint64_t *owner, uint16_t slots, uint64_t bytes,
+                                   uint16_t sockets) {
+    if (!owner || *owner || !slots || !bytes)
+        return GLOIN_STD_INVALID;
+    if (active)
+        return GLOIN_STD_IN_PROGRESS;
+    try {
+        owned = std::make_unique<Driver>(Driver::Limits{slots, bytes, sockets}, owner);
+    } catch (const std::bad_alloc &) {
+        return GLOIN_STD_NO_MEMORY;
+    }
+    return GLOIN_STD_OK;
+}
+
+extern "C" int32_t gloin_task_close(uint64_t *owner) {
+    if (!owned || active != owned.get() || !active->matches(owner))
+        return GLOIN_STD_INVALID;
+    if (!active->empty())
+        return GLOIN_STD_IN_PROGRESS;
+    owned.reset();
+    *owner = 0;
+    return GLOIN_STD_OK;
+}
+
+int32_t Driver::accept_connection(int listener, uint64_t &key, int32_t &os) {
+    if (std::none_of(connections.begin(), connections.end(),
+                     [](const Connection &c) { return c.fd < 0; }))
+        return GLOIN_STD_WOULD_BLOCK;
+    int32_t fd;
+    uint32_t host;
+    uint16_t port;
+    auto code = gloin_net_accept(listener, &fd, &host, &port, &os);
+    if (code != GLOIN_STD_OK)
+        return code;
+    code = attach(fd, key);
+    if (code != GLOIN_STD_OK)
+        close(fd);
+    return code;
+}
+
+extern "C" int32_t gloin_task_accept(const void *exec, int32_t listener, uint64_t *key,
+                                     int32_t *os) {
+    if (!active || !active->matches(exec) || !key || !os)
+        return GLOIN_STD_INVALID;
+    return active->accept_connection(listener, *key, *os);
+}
+
+extern "C" int32_t gloin_task_disconnect(const void *exec, uint64_t key) {
+    return active && active->matches(exec) ? active->close_connection(key) : GLOIN_STD_INVALID;
+}
+
 extern "C" void gloin_task_schedule(workers::Launch *out, const void *exec, Step step,
                                     const void *args, uint64_t args_size, uint64_t saved_size,
                                     uint64_t result_size) {
-    if (!active || exec != active->reference()) {
+    if (!active || !active->matches(exec)) {
         fail(*out, "inactive executor", GLOIN_STD_INVALID);
         return;
     }
     active->schedule(out, step, args, args_size, saved_size, result_size);
 }
 extern "C" void gloin_task_join(const void *exec, void *handle, void *result, uint64_t size) {
+    // A checked handle still belongs to the admitting local even if its value was overwritten.
     if (!active || exec != active->reference())
         std::abort();
     active->join(handle, result, size);
