@@ -17,6 +17,9 @@ acceptance with LLVM/MLIR 21.1.8. See the
 The networking runtime additionally requires OpenSSL 3 development headers and
 libraries. Install `openssl@3` with Homebrew or `openssl libssl-dev` on Ubuntu.
 The compiler and TLS-enabled native executables need OpenSSL runtime libraries.
+On macOS, native programs that use the packet runtime also link `libcrypto`.
+When targeting an older system, check that the libraries the program uses
+support the selected [deployment target](cli.md).
 
 `bash scripts/install-llvm.sh` reuses this release or installs the historical
 [Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/67ebbe50b3d4f240f8c34f998edac9a2898cba86/Formula/l/llvm.rb)
