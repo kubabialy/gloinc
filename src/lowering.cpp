@@ -1681,6 +1681,11 @@ struct LowerLoad : mlir::OpRewritePattern<gloin::LoadOp> {
     }
 };
 
+bool is_zero_array_initializer(mlir::Value value) {
+    return mlir::isa<mlir::LLVM::LLVMArrayType>(value.getType()) && value.getDefiningOp() &&
+           mlir::isa<gloin::ZeroedArrayOp, mlir::LLVM::ZeroOp>(value.getDefiningOp());
+}
+
 struct LowerStore : mlir::OpRewritePattern<gloin::StoreOp> {
     const IntegerRepresentation &representation;
     LowerStore(mlir::MLIRContext *context, const IntegerRepresentation &representation)
@@ -1691,9 +1696,12 @@ struct LowerStore : mlir::OpRewritePattern<gloin::StoreOp> {
         // of scalar stores. Zeroed arrays have all-zero physical representations
         // (including null pointers and empty counted strings) on our targets.
         auto value = op.getValue();
-        if (mlir::isa<mlir::LLVM::LLVMArrayType>(value.getType()) &&
-            value.getDefiningOp() &&
-            mlir::isa<gloin::ZeroedArrayOp, mlir::LLVM::ZeroOp>(value.getDefiningOp())) {
+        // A verified literal initializes every field. Its padding starts at
+        // zero too. Materialized struct copies still preserve all source bytes.
+        auto literal = value.getDefiningOp<gloin::StructLiteralOp>();
+        if (is_zero_array_initializer(value) ||
+            (literal && !literal.getFields().empty() &&
+             llvm::all_of(literal.getFields(), is_zero_array_initializer))) {
             auto target = native_target_layout();
             if (!target) {
                 op.emitError(llvm::toString(target.takeError()));

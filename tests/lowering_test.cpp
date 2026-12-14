@@ -1535,10 +1535,16 @@ TEST(LoweringTest, ArrayPreparationPreservesSourceTypedReturnBranches) {
 TEST(LoweringTest, ZeroedArraysAndNullPointersStayInGloinIRUntilLowering) {
     mlir::MLIRContext context;
     auto high = compile_source(R"(
+        def struct Buffer { def mut words: [i32; 4096], }
+        def struct Tagged { def words: [i32; 2], def tag: i32, }
         def main() -> i32 {
             def values: [i32; 2] = zeroed;
+            def mut buffer: Buffer = Buffer { words: zeroed };
+            def tagged: Tagged = Tagged { words: zeroed, tag: 42 };
+            if buffer.words[0] != 0 || buffer.words[4095] != 0 { return 2; }
+            buffer.words[4095] = tagged.tag;
             def pointer: *i32 = null;
-            if pointer == null && values[0] == 0 { return 42; }
+            if pointer == null && values[0] == 0 { return buffer.words[4095]; }
             return 1;
         }
     )", "zeroed.gloin", context, CompilationMode::Executable);
@@ -1571,6 +1577,14 @@ TEST(LoweringTest, ZeroedArraysAndNullPointersStayInGloinIRUntilLowering) {
     auto lowered = lower_to_llvm(std::move(high.module), diagnostics);
     ASSERT_TRUE(lowered) << render(diagnostics);
     EXPECT_EQ(print(*lowered).find("gloin."), std::string::npos);
+    // The JIT must not scalarize the 16 KiB zero initializer into individual stores.
+    bool bulk_zero = false;
+    lowered->walk([&](mlir::LLVM::MemsetOp fill) {
+        auto length = fill.getLen().getDefiningOp<mlir::LLVM::ConstantOp>();
+        if (length && mlir::cast<mlir::IntegerAttr>(length.getValue()).getInt() == 16384)
+            bulk_zero = true;
+    });
+    EXPECT_TRUE(bulk_zero);
     execute_lowered(*lowered, 42);
 }
 
