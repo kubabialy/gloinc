@@ -12,6 +12,9 @@
 #endif
 #include <future>
 #include <set>
+#ifdef GLOIN_TEST_EXPECTED_TRAP
+#include <unistd.h>
+#endif
 
 namespace {
 class CliTest : public gloin_test::CliFixture {
@@ -423,6 +426,27 @@ TEST_F(CliTest, NativeObjectsUseDirectCallRelocationsAndPreserveRecursion) {
 }
 
 TEST_F(CliTest, NativeCheckedIntegerBoundariesAtEveryWidthAndOptimizationLevel) {
+    std::optional<llvm::ArrayRef<llvm::StringRef>> trap_environment;
+#ifdef GLOIN_TEST_EXPECTED_TRAP
+    // LD_PRELOAD splits paths at spaces and colons. Resolve the helper relative
+    // to the generated binary, even when the build directory contains either.
+    const auto link = llvm::sys::fs::create_link(GLOIN_TEST_EXPECTED_TRAP, directory + "/trap.so");
+    ASSERT_FALSE(link) << link.message();
+    std::vector<llvm::StringRef> environment;
+    std::string preload = "LD_PRELOAD=";
+    for (char **entry = environ; *entry; ++entry) {
+        llvm::StringRef variable(*entry);
+        if (variable.consume_front("LD_PRELOAD=")) {
+            if (!variable.empty())
+                preload += variable.str() + ":";
+        } else {
+            environment.push_back(variable);
+        }
+    }
+    preload += "$ORIGIN/trap.so";
+    environment.push_back(preload);
+    trap_environment = environment;
+#endif
     for (const auto &info : core_types) {
         if (!info.is_integer) continue;
         SCOPED_TRACE(std::string(info.name));
@@ -517,7 +541,8 @@ TEST_F(CliTest, NativeCheckedIntegerBoundariesAtEveryWidthAndOptimizationLevel) 
                 std::string message;
                 bool launch_failed = false;
                 const auto status = llvm::sys::ExecuteAndWait(
-                    executable, arguments, std::nullopt, {}, 10, 0, &message, &launch_failed);
+                    executable, arguments, cases[index].trap ? trap_environment : std::nullopt, {},
+                    10, 0, &message, &launch_failed);
                 ASSERT_FALSE(launch_failed) << message;
                 if (cases[index].trap) {
                     EXPECT_LT(status, 0) << message;
