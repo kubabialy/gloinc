@@ -225,7 +225,13 @@ within one test. The filesystem/process signature matrix launches 143 compiler
 processes and has a 300-second aggregate limit in sanitizer builds only. Its
 isolated instrumented run took 119.9 seconds during release validation.
 The 1,752-program native arithmetic matrix includes native, big-endian, and
-little-endian integer types and has a 1,080-second aggregate limit. The
+little-endian integer types and has a 1,080-second aggregate limit. On Linux,
+only the native children expected to trap load a test helper through
+`LD_PRELOAD`. It disables core dumps for that process after exec, avoiding a
+crash report per intentional signal. The helper installs no signal handlers.
+Each trap still requires SIGILL or SIGTRAP within ten seconds. An ordinary
+exit, timeout or launch error fails the check. The compiler, successful cases
+and installed packages do not include the helper. The
 integer-simplification trap matrix also covers all three orders and has three
 times the ordinary compiler-test timeout. The arithmetic matrix runs alone on
 all platforms; on Linux, the integer-simplification trap matrix and the GIR CLI

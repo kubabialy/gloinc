@@ -337,6 +337,13 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
         tests/support/external_runner.cpp
     )
     add_dependencies(gloinc_test gloin_test_process gloinc gloin_runtime_shared)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_library(gloin_test_expected_trap MODULE tests/support/expected_trap.cpp)
+        list(APPEND GLOIN_TARGETS gloin_test_expected_trap)
+        add_dependencies(gloinc_test gloin_test_expected_trap)
+        set_property(SOURCE tests/cli_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            "GLOIN_TEST_EXPECTED_TRAP=\"$<TARGET_FILE:gloin_test_expected_trap>\"")
+    endif()
     target_include_directories(gloinc_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
     # Keep the explicit source list, but fail configuration if a new suite is omitted.
     file(GLOB GLOIN_TEST_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
