@@ -62,6 +62,16 @@ class IoLibraryTest : public gloin_test::CliFixture {
         )" + body +
             " }");
     }
+    void expect_all_modes(const std::string &file) {
+        expect_run(invoke({"--jit", file}), 42);
+        for (const auto *optimization : {"-O0", "-O2"}) {
+            SCOPED_TRACE(optimization);
+            const auto executable = directory + "/buffered" + optimization;
+            expect_success(invoke_raw({optimization, "-o", executable, file}), "");
+            EXPECT_EQ(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10),
+                      42);
+        }
+    }
     std::filesystem::path library() {
         const auto *binary = std::getenv("GLOIN_TEST_CLI");
         auto root = std::filesystem::path(binary ? binary : gloin_test::gloinc).parent_path();
@@ -301,11 +311,85 @@ TEST_F(IoLibraryTest, FailedCloseInvalidatesAliasesAndWriteLineReportsSuffixFail
                0);
     EXPECT_EQ(read(path), "abc");
 }
+TEST_F(IoLibraryTest, BufferedReaderSharesOneCursorAcrossByteAndBulkReads) {
+    const auto path = source(std::string("\0\xff", 2) + "ABCDEFGH", "buffered.bin");
+    expect_all_modes(program("def path: string = " + literal(path) + R"(;
+        def mut storage: [u8;3] = zeroed;
+        def mut bytes: [u8;7] = {77;7};
+        def mut state: io.ByteReadState = io.ByteReadState.empty();
+        def opened: result<io.File> = io.File.open_read(&owner,path);
+        if opened.erroneous { return 1; }
+        def mut file: io.File = opened.value; defer cleanup(&file);
+        if code<io.BufferedReader>(io.BufferedReader.create(io.stdout(),storage[..])) != status.INVALID { return 2; }
+        if code<io.BufferedReader>(io.BufferedReader.create(file.stream(),storage[..0])) != status.INVALID { return 3; }
+        def made: result<io.BufferedReader> = io.BufferedReader.create(file.stream(),storage[..]);
+        if made.erroneous { return 4; }
+        def mut reader: io.BufferedReader = made.value;
+        def first: result<u8> = reader.read_byte();
+        if first.erroneous { return 5; }
+        if first.value != 0 { return 6; }
+        state.read = 7; state.end = true;
+        if void_code(reader.read_into(bytes[..0],&state)) != status.INVALID || state.read != 0 || state.end { return 7; }
+        if !passed(reader.read_into(bytes[..3],&state)) || state.read != 3 || state.end { return 8; }
+        if bytes[0] != 255 || bytes[1] != 65 || bytes[2] != 66 || bytes[3] != 77 { return 9; }
+        if !passed(reader.read_into(bytes[..],&state)) || state.read != 6 || state.end { return 10; }
+        for def mut i: u64 = 0; i < 6; i = i + 1 {
+            if bytes[i] != strings.byte("CDEFGH",i) { return 11; }
+        }
+        if bytes[6] != 77 || code<u8>(reader.read_byte()) != status.END { return 12; }
+        if !passed(reader.read_into(bytes[..1],&state)) || state.read != 0 || !state.end { return 13; }
+        if !passed(file.close()) { return 14; }
+        if code<io.BufferedReader>(io.BufferedReader.create(file.stream(),storage[..])) != status.CLOSED { return 15; }
+        def again: result<io.File> = io.File.open_read(&owner,path);
+        if again.erroneous { return 16; }
+        def mut other: io.File = again.value; defer cleanup(&other);
+        def second: result<io.BufferedReader> = io.BufferedReader.create(other.stream(),storage[..]);
+        if second.erroneous { return 17; }
+        def mut cached: io.BufferedReader = second.value;
+        if !passed(cached.read_into(bytes[..1],&state)) || state.read != 1 || state.end { return 18; }
+        if !passed(other.close()) || code<u8>(cached.read_byte()) != status.CLOSED { return 19; }
+        if void_code(cached.read_into(bytes[..],&state)) != status.CLOSED || state.read != 0 || state.end { return 20; }
+        if bytes[0] != 0 { return 21; }
+        return 42;)"));
+}
+TEST_F(IoLibraryTest, BufferedLinesHandleSplitDelimitersAndDrainOverflow) {
+    const auto path = source("abc\r\n\nx\ry\ntoo long\r\n!\r\r\nz\r", "lines.txt");
+    expect_all_modes(program("def path: string = " + literal(path) + R"(;
+        def mut storage: [u8;8] = zeroed;
+        def mut bytes: [u8;4] = {77;4};
+        def mut state: io.ByteReadState = io.ByteReadState.empty();
+        for def mut size: u64 = 1; size <= 8; size = size + 1 {
+            def opened: result<io.File> = io.File.open_read(&owner,path);
+            if opened.erroneous { return 1; }
+            def mut file: io.File = opened.value; defer cleanup(&file);
+            def made: result<io.BufferedReader> = io.BufferedReader.create(file.stream(),storage[..size]);
+            if made.erroneous { return 2; }
+            def mut reader: io.BufferedReader = made.value;
+            if !passed(reader.read_line_into(bytes[..3],&state)) || state.end || state.read != 3 { return 3; }
+            if bytes[0] != 97 || bytes[1] != 98 || bytes[2] != 99 || bytes[3] != 77 { return 4; }
+            if !passed(reader.read_line_into(bytes[..0],&state)) || state.end || state.read != 0 { return 5; }
+            if !passed(reader.read_line_into(bytes[..3],&state)) || state.end || state.read != 3 { return 6; }
+            if bytes[0] != 120 || bytes[1] != 13 || bytes[2] != 121 { return 7; }
+            if void_code(reader.read_line_into(bytes[..3],&state)) != status.TOO_LONG || state.read != 0 || state.end { return 8; }
+            def mark: result<u8> = reader.read_byte();
+            if mark.erroneous { return 9; }
+            if mark.value != 33 { return 10; }
+            if !passed(reader.read_line_into(bytes[..1],&state)) || state.read != 1 || state.end || bytes[0] != 13 { return 11; }
+            if !passed(reader.read_line_into(bytes[..2],&state)) || state.read != 2 || state.end { return 12; }
+            if bytes[0] != 122 || bytes[1] != 13 { return 13; }
+            if !passed(reader.read_line_into(bytes[..0],&state)) || !state.end || state.read != 0 { return 14; }
+            if !passed(file.close()) { return 15; }
+            if void_code(reader.read_line_into(bytes[..],&state)) != status.CLOSED || state.read != 0 || state.end { return 16; }
+        }
+        return 42;)"));
+}
 TEST_F(IoLibraryTest, MethodsEnforceMutabilityPrivacyAndBorrowedStreamsCannotClose) {
     for (const std::string body :
          {"def s: io.Stream = io.stdout(); def written: result<void> = s.write(\"x\",&writing); if "
           "written.erroneous { return 1; }",
           "def mut s: io.Stream = io.stdout(); s.close();",
+          "def storage: [u8;2] = zeroed; def r: result<io.BufferedReader> = "
+          "io.BufferedReader.create(io.stdin(),storage[..]); if r.erroneous { return 1; }",
           "def mut s: io.Stream = io.stdin(); s.standard;",
           "def mut s: io.Stream = io.stdout(); s.handle();",
           "def mut s: io.Stream = io.stdin(); def n: i64 = 1; def read: result<void> = "
@@ -425,13 +509,20 @@ TEST_F(IoLibraryTest, PackagedCopierFilterAndGuideProgramsRunVerbatim) {
         pos += marker.size();
         auto end = doc.find("```", pos);
         ASSERT_NE(end, std::string::npos);
-        const auto stdin_file = source("hello\n", "guide-input.txt");
-        expect_run(invoke({source(doc.substr(pos, end - pos))}, stdin_file), 0,
-                   blocks == 0 ? "hello\n" : "no OS error\n");
+        const auto file = source(doc.substr(pos, end - pos));
+        if (blocks == 1) {
+            const auto lines = source("first\r\n\nlast", "guide lines.txt");
+            expect_run(invoke({"--jit", file, "--", lines}), 0, "3\n");
+            const auto large = source(std::string(1025, 'x'), "oversized.txt");
+            expect_run(invoke({"--jit", file, "--", large}), 4);
+        } else {
+            const auto stdin_file = source("hello\n", "guide-input.txt");
+            expect_run(invoke({file}, stdin_file), 0, blocks == 0 ? "hello\n" : "no OS error\n");
+        }
         pos = end + 3;
         ++blocks;
     }
-    EXPECT_EQ(blocks, 2u);
+    EXPECT_EQ(blocks, 3u);
 }
 
 TEST_F(IoLibraryTest, PartialTransfersRetainStateOnFailureInJitAndNativeModes) {
@@ -495,6 +586,21 @@ TEST_F(IoLibraryTest, PartialTransfersRetainStateOnFailureInJitAndNativeModes) {
         if void_code(reader.read_chunk(&scratch,4,&reading)) != status.CLOSED || !strings.is_empty(reading.value) || reading.end { return 12; }
         if void_code(reader.read_into(bytes[..],&direct)) != status.CLOSED || direct.read != 0 || direct.end { return 13; }
         if bytes[0] != c || bytes[1] != d { return 14; }
+        def reopened: result<io.File> = io.File.open_read(&owner,input_path);
+        if reopened.erroneous { return 17; }
+        def mut source: io.File = reopened.value; defer cleanup(&source);
+        def mut cache: [u8;2] = zeroed;
+        def made_reader: result<io.BufferedReader> = io.BufferedReader.create(source.stream(),cache[..]);
+        if made_reader.erroneous { return 18; }
+        def mut buffered: io.BufferedReader = made_reader.value;
+        def failed_byte: result<u8> = buffered.read_byte();
+        if !failed_byte.erroneous { return 19; }
+        if failed_byte.error.os_error != 125 { return 20; }
+        def bulk: result<void> = buffered.read_into(bytes[..],&direct);
+        if !bulk.erroneous { return 21; }
+        if bulk.error.os_error != 125 || direct.read != 4 || direct.end { return 22; }
+        if bytes[0] != 97 || bytes[1] != 98 || bytes[2] != c || bytes[3] != d { return 23; }
+        if code<u8>(buffered.read_byte()) != status.IO_ERROR { return 24; }
         return 42;)");
     auto ir = invoke({"--stdlib-dir", directory, "--emit-ir", file});
     ASSERT_EQ(ir.status, 0) << ir.err;
