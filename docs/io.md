@@ -41,6 +41,8 @@ which now returns `result<std.InputLine>`; see [bounded stdin input](standard-li
 | API | Development return | Additional output |
 | --- | --- | --- |
 | Four `File` open methods | `result<io.File>` | File payload only after success |
+| `BufferedReader.create(stream, storage)` | `result<io.BufferedReader>` | Borrows a readable stream and mutable bytes |
+| `BufferedReader.read_byte()` | `result<u8>` | Empty EOF has error code `status.END` |
 | `File.close`, `File.flush`, `Stream.flush` | `result<void>` | No success payload |
 | `read_line`, `read_chunk`, `read_all` | `result<void>` | Final argument `&io.ReadState` |
 | `read_into` | `result<void>` | Final argument `&io.ByteReadState` |
@@ -176,6 +178,36 @@ no slice and do not flush. Input/destination storage must remain live for the
 call. Retrying the entire input after partial failure can duplicate accepted bytes.
 The [binary filter](../examples/strip_nuls.gloin) combines fixed arrays, a growing
 vector, direct reads and explicit progress.
+
+## Buffered reads
+
+Use `io.BufferedReader.create(file.stream(), storage[..])` for repeated small
+reads from an open file. It borrows a nonempty mutable byte slice. Construction
+costs O(1), allocates nothing and consumes no input. A closed stream returns
+`CLOSED`. A write-only stream or empty storage returns `INVALID`.
+
+Keep the file, its metadata arena and the slice alive. Give the reader exclusive
+use of the storage and the stream position. Pass one mutable reader by
+`&io.BufferedReader`. Copies share the bytes and native handle but keep separate
+cursor offsets. Reading through another alias can skip prefetched data. Dropping
+the reader discards unread bytes without rewinding or closing the stream.
+The file owner still closes the file. After close even cached reads fail with
+`CLOSED`. Keep output, progress and buffer storage disjoint.
+
+- `read_byte() -> result<u8>` consumes one byte, including NUL or 255. Check
+  `.erroneous` before using the value and distinguish `status.END` from I/O errors.
+- `read_into(destination, &progress)` uses the direct byte I/O contract above.
+  It drains prefetched bytes first. When the remaining request is at least the
+  buffer capacity, it reads directly into the destination. Only an empty EOF
+  sets `progress.end`, even when the last refill returns fewer bytes than requested.
+
+Reads allocate nothing. A cached byte costs O(1). A refill can block while
+the underlying stream fills the entire buffer, including on stdin. For a file,
+reading N bytes one at a time normally needs about N divided by the capacity
+in stream reads, rounded up, plus an EOF probe. Large direct reads avoid the
+extra copy. On failure, progress counts only bytes delivered to the destination.
+If a refill receives a prefix and fails, the error is returned immediately and
+the prefix stays buffered for the next explicit call.
 
 ## Writes and flush
 

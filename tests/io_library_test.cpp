@@ -62,6 +62,16 @@ class IoLibraryTest : public gloin_test::CliFixture {
         )" + body +
             " }");
     }
+    void expect_all_modes(const std::string &file) {
+        expect_run(invoke({"--jit", file}), 42);
+        for (const auto *optimization : {"-O0", "-O2"}) {
+            SCOPED_TRACE(optimization);
+            const auto executable = directory + "/buffered" + optimization;
+            expect_success(invoke_raw({optimization, "-o", executable, file}), "");
+            EXPECT_EQ(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10),
+                      42);
+        }
+    }
     std::filesystem::path library() {
         const auto *binary = std::getenv("GLOIN_TEST_CLI");
         auto root = std::filesystem::path(binary ? binary : gloin_test::gloinc).parent_path();
@@ -301,11 +311,54 @@ TEST_F(IoLibraryTest, FailedCloseInvalidatesAliasesAndWriteLineReportsSuffixFail
                0);
     EXPECT_EQ(read(path), "abc");
 }
+TEST_F(IoLibraryTest, BufferedReaderSharesOneCursorAcrossByteAndBulkReads) {
+    const auto path = source(std::string("\0\xff", 2) + "ABCDEFGH", "buffered.bin");
+    expect_all_modes(program("def path: string = " + literal(path) + R"(;
+        def mut storage: [u8;3] = zeroed;
+        def mut bytes: [u8;7] = {77;7};
+        def mut state: io.ByteReadState = io.ByteReadState.empty();
+        def opened: result<io.File> = io.File.open_read(&owner,path);
+        if opened.erroneous { return 1; }
+        def mut file: io.File = opened.value; defer cleanup(&file);
+        if code<io.BufferedReader>(io.BufferedReader.create(io.stdout(),storage[..])) != status.INVALID { return 2; }
+        if code<io.BufferedReader>(io.BufferedReader.create(file.stream(),storage[..0])) != status.INVALID { return 3; }
+        def made: result<io.BufferedReader> = io.BufferedReader.create(file.stream(),storage[..]);
+        if made.erroneous { return 4; }
+        def mut reader: io.BufferedReader = made.value;
+        def first: result<u8> = reader.read_byte();
+        if first.erroneous { return 5; }
+        if first.value != 0 { return 6; }
+        state.read = 7; state.end = true;
+        if void_code(reader.read_into(bytes[..0],&state)) != status.INVALID || state.read != 0 || state.end { return 7; }
+        if !passed(reader.read_into(bytes[..3],&state)) || state.read != 3 || state.end { return 8; }
+        if bytes[0] != 255 || bytes[1] != 65 || bytes[2] != 66 || bytes[3] != 77 { return 9; }
+        if !passed(reader.read_into(bytes[..],&state)) || state.read != 6 || state.end { return 10; }
+        for def mut i: u64 = 0; i < 6; i = i + 1 {
+            if bytes[i] != strings.byte("CDEFGH",i) { return 11; }
+        }
+        if bytes[6] != 77 || code<u8>(reader.read_byte()) != status.END { return 12; }
+        if !passed(reader.read_into(bytes[..1],&state)) || state.read != 0 || !state.end { return 13; }
+        if !passed(file.close()) { return 14; }
+        if code<io.BufferedReader>(io.BufferedReader.create(file.stream(),storage[..])) != status.CLOSED { return 15; }
+        def again: result<io.File> = io.File.open_read(&owner,path);
+        if again.erroneous { return 16; }
+        def mut other: io.File = again.value; defer cleanup(&other);
+        def second: result<io.BufferedReader> = io.BufferedReader.create(other.stream(),storage[..]);
+        if second.erroneous { return 17; }
+        def mut cached: io.BufferedReader = second.value;
+        if !passed(cached.read_into(bytes[..1],&state)) || state.read != 1 || state.end { return 18; }
+        if !passed(other.close()) || code<u8>(cached.read_byte()) != status.CLOSED { return 19; }
+        if void_code(cached.read_into(bytes[..],&state)) != status.CLOSED || state.read != 0 || state.end { return 20; }
+        if bytes[0] != 0 { return 21; }
+        return 42;)"));
+}
 TEST_F(IoLibraryTest, MethodsEnforceMutabilityPrivacyAndBorrowedStreamsCannotClose) {
     for (const std::string body :
          {"def s: io.Stream = io.stdout(); def written: result<void> = s.write(\"x\",&writing); if "
           "written.erroneous { return 1; }",
           "def mut s: io.Stream = io.stdout(); s.close();",
+          "def storage: [u8;2] = zeroed; def r: result<io.BufferedReader> = "
+          "io.BufferedReader.create(io.stdin(),storage[..]); if r.erroneous { return 1; }",
           "def mut s: io.Stream = io.stdin(); s.standard;",
           "def mut s: io.Stream = io.stdout(); s.handle();",
           "def mut s: io.Stream = io.stdin(); def n: i64 = 1; def read: result<void> = "
@@ -495,6 +548,21 @@ TEST_F(IoLibraryTest, PartialTransfersRetainStateOnFailureInJitAndNativeModes) {
         if void_code(reader.read_chunk(&scratch,4,&reading)) != status.CLOSED || !strings.is_empty(reading.value) || reading.end { return 12; }
         if void_code(reader.read_into(bytes[..],&direct)) != status.CLOSED || direct.read != 0 || direct.end { return 13; }
         if bytes[0] != c || bytes[1] != d { return 14; }
+        def reopened: result<io.File> = io.File.open_read(&owner,input_path);
+        if reopened.erroneous { return 17; }
+        def mut source: io.File = reopened.value; defer cleanup(&source);
+        def mut cache: [u8;2] = zeroed;
+        def made_reader: result<io.BufferedReader> = io.BufferedReader.create(source.stream(),cache[..]);
+        if made_reader.erroneous { return 18; }
+        def mut buffered: io.BufferedReader = made_reader.value;
+        def failed_byte: result<u8> = buffered.read_byte();
+        if !failed_byte.erroneous { return 19; }
+        if failed_byte.error.os_error != 125 { return 20; }
+        def bulk: result<void> = buffered.read_into(bytes[..],&direct);
+        if !bulk.erroneous { return 21; }
+        if bulk.error.os_error != 125 || direct.read != 4 || direct.end { return 22; }
+        if bytes[0] != 97 || bytes[1] != 98 || bytes[2] != c || bytes[3] != d { return 23; }
+        if code<u8>(buffered.read_byte()) != status.IO_ERROR { return 24; }
         return 42;)");
     auto ir = invoke({"--stdlib-dir", directory, "--emit-ir", file});
     ASSERT_EQ(ir.status, 0) << ir.err;

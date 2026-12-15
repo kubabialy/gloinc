@@ -239,6 +239,94 @@ def pub struct Stream {
     }
 }
 
+// Exclusive read-ahead cursor. The stream and nonempty storage are borrowed.
+// Copies share bytes but copy offsets. Pass one reader by &BufferedReader and
+// do not read through other aliases while it owns the stream position.
+def pub struct BufferedReader {
+    def mut stream: Stream,
+    def storage: [u8],
+    def mut next: u64,
+    def mut limit: u64,
+
+    // O(1), no allocation or I/O. The original owner still closes the file.
+    def pub static create(stream: Stream, storage: [u8]) -> result<BufferedReader> {
+        if !stream.is_open() { return error("stream is closed", status.CLOSED, 0); }
+        if !stream.readable { return error("stream is not readable", status.INVALID, 0); }
+        if storage.len == 0 { return error("empty read buffer", status.INVALID, 0); }
+
+        return BufferedReader { stream: stream, storage: storage, next: 0, limit: 0 };
+    }
+
+    // Called only with an empty buffer. Preserve a partial transfer for the
+    // next explicit read, even when the stream reports an error with it.
+    def refill(self: &BufferedReader) -> result<void> {
+        def mut received: ByteReadState = ByteReadState.empty();
+        def filled: result<void>        = self.stream.read_into(self.storage, &received);
+        self.next  = 0;
+        self.limit = received.read;
+
+        if filled.erroneous { return filled.error; }
+
+        return;
+    }
+
+    // All 256 byte values are data. Empty EOF returns status.END.
+    def pub read_byte(self: &BufferedReader) -> result<u8> {
+        if !self.stream.is_open() { return error("stream is closed", status.CLOSED, 0); }
+
+        if self.next == self.limit {
+            def filled: result<void> = self.refill();
+            if filled.erroneous { return filled.error; }
+            if self.limit == 0 { return error("end of stream", status.END, 0); }
+        }
+
+        def value: u8 = self.storage[self.next];
+        self.next = self.next + 1;
+
+        return value;
+    }
+
+    // Fill disjoint caller storage until full, EOF or failure. Large reads go
+    // straight to the destination after draining any bytes already prefetched.
+    def pub read_into(self: &BufferedReader, destination: [u8], progress: &ByteReadState) -> result<void> {
+        *progress = ByteReadState.empty();
+
+        if !self.stream.is_open() { return error("stream is closed", status.CLOSED, 0); }
+        if destination.len == 0 { return error("empty read destination", status.INVALID, 0); }
+
+        while progress.read < destination.len {
+            if self.next == self.limit {
+                if destination.len - progress.read >= self.storage.len {
+                    def mut direct: ByteReadState = ByteReadState.empty();
+                    def read: result<void>        = self.stream.read_into(destination[progress.read..], &direct);
+                    progress.read = progress.read + direct.read;
+                    progress.end  = progress.read == 0 && direct.end;
+
+                    if read.erroneous { return read.error; }
+
+                    return;
+                }
+
+                def filled: result<void> = self.refill();
+                if filled.erroneous { return filled.error; }
+                if self.limit == 0 {
+                    progress.end = progress.read == 0;
+
+                    return;
+                }
+            }
+
+            while self.next < self.limit && progress.read < destination.len {
+                destination[progress.read] = self.storage[self.next];
+                self.next = self.next + 1;
+                progress.read = progress.read + 1;
+            }
+        }
+
+        return;
+    }
+}
+
 // Owned native resource with shared arena metadata. Close before resetting/freeing
 // owner. Copies alias position and close state. Scratch must not invalidate metadata.
 def pub struct File {

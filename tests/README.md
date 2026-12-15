@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1312 tests on Linux** and **1313 on Apple Silicon macOS**.
+CTest discovers **1313 tests on Linux** and **1314 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -53,7 +53,7 @@ CTest discovers **1312 tests on Linux** and **1313 on Apple Silicon macOS**.
 | TextLibraryTest | 23 |
 | NumericLibraryTest | 19 |
 | NumericRuntimeTest | 16 |
-| IoLibraryTest | 18 |
+| IoLibraryTest | 19 |
 | IoRuntimeTest | 14 |
 | NetworkLibraryTest | 29 |
 | NetRuntimeTest | 7 |
@@ -504,13 +504,15 @@ against installed and relocated packages.
 
 ## Streams and files (SPEC-030d)
 
-Eighteen `IoLibraryTest` cases exercise borrowed stdin/stdout/stderr, compatible
+Nineteen `IoLibraryTest` cases exercise borrowed stdin/stdout/stderr, compatible
 stdio buffering, each file mode and I/O method, alias close state, bounded binary
 reads and EOF, partial read_all prefixes, wrong directions, malformed paths,
 OS errors/messages, metadata allocation before destructive opens, read allocation
 failure without consumption, scratch reuse, failed-close invalidation, write_line
 suffix failure, receiver mutability/privacy, native signatures and collisions,
 external LLVM execution, and packaged copier/filter/guide programs.
+Buffered reads mix single bytes and bulk transfers across refills, including
+NUL, 255, short EOF, invalid buffers, failed refills and close with unread data.
 The migrated APIs use built-in results and caller-owned transfer state. Tests
 perform real text/direct reads and writes before injecting deterministic failures,
 verify exact retained bytes/counts and native codes, then check that closed calls
