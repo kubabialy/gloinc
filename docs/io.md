@@ -43,6 +43,7 @@ which now returns `result<std.InputLine>`; see [bounded stdin input](standard-li
 | Four `File` open methods | `result<io.File>` | File payload only after success |
 | `BufferedReader.create(stream, storage)` | `result<io.BufferedReader>` | Borrows a readable stream and mutable bytes |
 | `BufferedReader.read_byte()` | `result<u8>` | Empty EOF has error code `status.END` |
+| `BufferedReader.read_line_into(destination, &progress)` | `result<void>` | Caller-owned bytes and `io.ByteReadState` |
 | `File.close`, `File.flush`, `Stream.flush` | `result<void>` | No success payload |
 | `read_line`, `read_chunk`, `read_all` | `result<void>` | Final argument `&io.ReadState` |
 | `read_into` | `result<void>` | Final argument `&io.ByteReadState` |
@@ -208,6 +209,83 @@ in stream reads, rounded up, plus an EOF probe. Large direct reads avoid the
 extra copy. On failure, progress counts only bytes delivered to the destination.
 If a refill receives a prefix and fails, the error is returned immediately and
 the prefix stays buffered for the next explicit call.
+
+### Reading lines into reusable storage
+
+`read_line_into` strips LF and CRLF, including a CRLF split across refills.
+A standalone CR is data. Only `destination[..progress.read]` holds the returned
+line. No terminator is added. An empty line has `read == 0` and `end == false`.
+A final unterminated line succeeds before the next call reports empty EOF.
+An empty destination accepts empty lines. An oversized line drains through
+LF or EOF and fails with `TOO_LONG`, so the next read starts at a record boundary.
+Draining can take arbitrarily long. Any failure clears both progress fields.
+Discard the destination contents on failure. An I/O error can interrupt a line
+before the delimiter, so the next read may start partway through it.
+
+This program counts lines in the file supplied as the first argument. It reuses
+a 4 KiB input buffer and a 1 KiB line buffer. The line limit is independent of
+the refill size. The caller closes the file even when counting fails.
+
+```gloin
+import "@arena";
+import "@io";
+import "@process";
+import "@std";
+
+def count_lines(input: io.Stream) -> result<u64> {
+    def mut buffer: [u8; 4096]          = zeroed;
+    def made: result<io.BufferedReader> = io.BufferedReader.create(input, buffer[..]);
+
+    if made.erroneous { return made.error; }
+
+    def mut reader: io.BufferedReader = made.value;
+    def mut line: [u8; 1024]          = zeroed;
+    def mut state: io.ByteReadState   = io.ByteReadState.empty();
+    def mut count: u64                = 0;
+
+    while true {
+        def read: result<void> = reader.read_line_into(line[..], &state);
+        if read.erroneous { return read.error; }
+
+        if state.end { break; }
+
+        count = count + 1;
+    }
+
+    return count;
+}
+
+def main() -> i32 {
+    def mut owner: arena.GeneralArena = arena.GeneralArena.create();
+    defer owner.free();
+
+    def path: result<string> = process.arg(&owner, 1);
+    if path.erroneous { return 1; }
+
+    def opened: result<io.File> = io.File.open_read(&owner, path.value);
+    if opened.erroneous { return 2; }
+
+    def mut file: io.File  = opened.value;
+    def lines: result<u64> = count_lines(file.stream());
+
+    if lines.erroneous {
+        def cleanup: result<void> = file.close();
+        if cleanup.erroneous { return 3; }
+
+        return 4;
+    }
+
+    def closed: result<void> = file.close();
+    if closed.erroneous { return 3; }
+
+    def text: result<string> = std.format_u64(&owner, lines.value);
+    if text.erroneous { return 5; }
+
+    std.println(text.value);
+
+    return 0;
+}
+```
 
 ## Writes and flush
 

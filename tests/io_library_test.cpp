@@ -352,6 +352,37 @@ TEST_F(IoLibraryTest, BufferedReaderSharesOneCursorAcrossByteAndBulkReads) {
         if bytes[0] != 0 { return 21; }
         return 42;)"));
 }
+TEST_F(IoLibraryTest, BufferedLinesHandleSplitDelimitersAndDrainOverflow) {
+    const auto path = source("abc\r\n\nx\ry\ntoo long\r\n!\r\r\nz\r", "lines.txt");
+    expect_all_modes(program("def path: string = " + literal(path) + R"(;
+        def mut storage: [u8;8] = zeroed;
+        def mut bytes: [u8;4] = {77;4};
+        def mut state: io.ByteReadState = io.ByteReadState.empty();
+        for def mut size: u64 = 1; size <= 8; size = size + 1 {
+            def opened: result<io.File> = io.File.open_read(&owner,path);
+            if opened.erroneous { return 1; }
+            def mut file: io.File = opened.value; defer cleanup(&file);
+            def made: result<io.BufferedReader> = io.BufferedReader.create(file.stream(),storage[..size]);
+            if made.erroneous { return 2; }
+            def mut reader: io.BufferedReader = made.value;
+            if !passed(reader.read_line_into(bytes[..3],&state)) || state.end || state.read != 3 { return 3; }
+            if bytes[0] != 97 || bytes[1] != 98 || bytes[2] != 99 || bytes[3] != 77 { return 4; }
+            if !passed(reader.read_line_into(bytes[..0],&state)) || state.end || state.read != 0 { return 5; }
+            if !passed(reader.read_line_into(bytes[..3],&state)) || state.end || state.read != 3 { return 6; }
+            if bytes[0] != 120 || bytes[1] != 13 || bytes[2] != 121 { return 7; }
+            if void_code(reader.read_line_into(bytes[..3],&state)) != status.TOO_LONG || state.read != 0 || state.end { return 8; }
+            def mark: result<u8> = reader.read_byte();
+            if mark.erroneous { return 9; }
+            if mark.value != 33 { return 10; }
+            if !passed(reader.read_line_into(bytes[..1],&state)) || state.read != 1 || state.end || bytes[0] != 13 { return 11; }
+            if !passed(reader.read_line_into(bytes[..2],&state)) || state.read != 2 || state.end { return 12; }
+            if bytes[0] != 122 || bytes[1] != 13 { return 13; }
+            if !passed(reader.read_line_into(bytes[..0],&state)) || !state.end || state.read != 0 { return 14; }
+            if !passed(file.close()) { return 15; }
+            if void_code(reader.read_line_into(bytes[..],&state)) != status.CLOSED || state.read != 0 || state.end { return 16; }
+        }
+        return 42;)"));
+}
 TEST_F(IoLibraryTest, MethodsEnforceMutabilityPrivacyAndBorrowedStreamsCannotClose) {
     for (const std::string body :
          {"def s: io.Stream = io.stdout(); def written: result<void> = s.write(\"x\",&writing); if "
@@ -478,13 +509,20 @@ TEST_F(IoLibraryTest, PackagedCopierFilterAndGuideProgramsRunVerbatim) {
         pos += marker.size();
         auto end = doc.find("```", pos);
         ASSERT_NE(end, std::string::npos);
-        const auto stdin_file = source("hello\n", "guide-input.txt");
-        expect_run(invoke({source(doc.substr(pos, end - pos))}, stdin_file), 0,
-                   blocks == 0 ? "hello\n" : "no OS error\n");
+        const auto file = source(doc.substr(pos, end - pos));
+        if (blocks == 1) {
+            const auto lines = source("first\r\n\nlast", "guide lines.txt");
+            expect_run(invoke({"--jit", file, "--", lines}), 0, "3\n");
+            const auto large = source(std::string(1025, 'x'), "oversized.txt");
+            expect_run(invoke({"--jit", file, "--", large}), 4);
+        } else {
+            const auto stdin_file = source("hello\n", "guide-input.txt");
+            expect_run(invoke({file}, stdin_file), 0, blocks == 0 ? "hello\n" : "no OS error\n");
+        }
         pos = end + 3;
         ++blocks;
     }
-    EXPECT_EQ(blocks, 2u);
+    EXPECT_EQ(blocks, 3u);
 }
 
 TEST_F(IoLibraryTest, PartialTransfersRetainStateOnFailureInJitAndNativeModes) {
