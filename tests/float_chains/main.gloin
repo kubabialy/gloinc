@@ -3,45 +3,11 @@ import "@process";
 import "@std";
 import "@strings";
 import "@time";
+import "../support/float_cases";
 
 def cleanup_child(child: &process.Child) -> void {
     def closed: result<void> = child.close();
     if closed.erroneous { std.println(closed.error.message); }
-}
-
-def invoke_finite(executable: string, fixture: string, width: string, mode: string, value: string, expected: string, trap: bool) -> bool {
-    def mut owner: arena.GeneralArena = arena.GeneralArena.create();
-    defer owner.free();
-
-    def native_args: [string; 3] = {width, mode, value};
-    def jit_args: [string; 6]    = {"--jit", fixture, "--", width, mode, value};
-    def mut args: [const string] = native_args[..];
-
-    if !strings.is_empty(fixture) { args = jit_args[..]; }
-
-    def started: result<process.Child> = process.start_piped(&owner, executable, args);
-
-    if started.erroneous { std.println(started.error.message); return false; }
-
-    def mut child: process.Child = started.value;
-    defer cleanup_child(&child);
-
-    def input: [u8; 0]                   = zeroed;
-    def mut output: [u8; 1024]           = zeroed;
-    def mut errors: [u8; 4096]           = zeroed;
-    def captured: result<process.Output> = child.communicate(input[..], output[..], errors[..], time.Duration {nanoseconds: 10000000000});
-
-    if captured.erroneous { std.println(captured.error.message); return false; }
-
-    def outcome: process.Output = captured.value;
-    def zero: u64               = 0;
-
-    if trap { return !outcome.status.exited && outcome.status.signal != 0 && strings.equal(strings.view_bytes(outcome.stdout), expected); }
-
-    def ok: bool = outcome.status.success() && strings.equal(strings.view_bytes(outcome.stdout), expected) && outcome.stderr.len == zero;
-    if !ok { std.println(width); std.println(mode); std.println(value); std.println(strings.view_bytes(outcome.stdout)); std.println(expected); }
-
-    return ok;
 }
 
 def suite(executable: string, fixture: string) -> bool {
@@ -51,9 +17,24 @@ def suite(executable: string, fixture: string) -> bool {
     def traps: [string; 14]    = {"tree", "treezero", "treeother", "subtract", "multiply", "cancel", "shared", "discarded", "effect", "branch", "divisor", "independent", "read", "write"};
 
     for def mut w: u64 = 0; w < 2; w = w + 1 {
+        def mut group: float_cases.Group = float_cases.Group.empty();
+
         for def mut i: u64 = 0; i < 15; i = i + 1 {
-            if !invoke_finite(executable, fixture, widths[w], modes[i], "3", expected[i], false) { return false; }
+            group.add(modes[i], "3", expected[i]);
         }
+
+        group.add("signedzero", "-0", "-0\n");
+        group.add("signedzero", "0", "0\n");
+
+        if w == 0 {
+            group.add("round", "1.0000001192092896", "0\n");
+            group.add("underflow", "1.401298464324817e-45", "0\n");
+        } else {
+            group.add("round", "1.0000000000000002", "0\n");
+            group.add("underflow", "4.9406564584124654e-324", "0\n");
+        }
+
+        if !group.verify(executable, fixture, widths[w]) { return false; }
 
         def mut huge: string = "1e308";
         if w == 0 { huge = "3e38"; }
@@ -61,18 +42,11 @@ def suite(executable: string, fixture: string) -> bool {
         for def mut i: u64 = 0; i < 14; i = i + 1 {
             def mut output: string = "";
             if strings.equal(traps[i], "effect") { output = "before\n"; }
-            if !invoke_finite(executable, fixture, widths[w], traps[i], huge, output, true) { std.println(traps[i]); return false; }
+            if !float_cases.single(executable, fixture, widths[w], traps[i], huge, output, true) { std.println(traps[i]); return false; }
         }
 
-        if !invoke_finite(executable, fixture, widths[w], "divisor", "0", "", true)
-            || !invoke_finite(executable, fixture, widths[w], "signedzero", "-0", "-0\n", false)
-            || !invoke_finite(executable, fixture, widths[w], "signedzero", "0", "0\n", false) { return false; }
+        if !float_cases.single(executable, fixture, widths[w], "divisor", "0", "", true) { return false; }
     }
-
-    if !invoke_finite(executable, fixture, "32", "round", "1.0000001192092896", "0\n", false)
-        || !invoke_finite(executable, fixture, "64", "round", "1.0000000000000002", "0\n", false)
-        || !invoke_finite(executable, fixture, "32", "underflow", "1.401298464324817e-45", "0\n", false)
-        || !invoke_finite(executable, fixture, "64", "underflow", "4.9406564584124654e-324", "0\n", false) { return false; }
 
     std.println("68 floating chain execution cases passed");
 

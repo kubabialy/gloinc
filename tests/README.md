@@ -1009,7 +1009,8 @@ verify raw-view IR and exact/short copies at native guard-page boundaries.
 ## Floating check chains
 
 `tests/float_chains` adds 68 execution cases in each of native O0, native O2,
-and JIT, plus 24 structural f32/f64 cases. It covers straight-line arithmetic
+and JIT, plus 24 structural f32/f64 cases. The JIT driver uses 32 launches,
+one group of 19 successes per width and 30 isolated traps. It covers straight-line arithmetic
 trees, discarded and escaping results, barriers, signed zero, subnormal
 underflow, separate rounding, and overflow that would otherwise be masked by
 zero multiplication or cancellation. Structural checks verify external-input
