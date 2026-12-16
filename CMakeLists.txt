@@ -541,7 +541,8 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-tests"
         COMMAND "$<TARGET_FILE:gloinc>" -O2 -o "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-tests"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/float_proofs/main.gloin"
-        DEPENDS gloinc tests/float_proofs/main.gloin ${GLOIN_STANDARD_MODULES} VERBATIM)
+        DEPENDS gloinc tests/float_proofs/main.gloin tests/support/float_cases.gloin
+            ${GLOIN_STANDARD_MODULES} VERBATIM)
     add_custom_target(gloin_float_tests ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-tests"
         "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-fixture-O0" "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-fixture-O2")
     add_test(NAME GloinFloatProofSmoke.Jit
@@ -564,7 +565,8 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-chain-tests"
         COMMAND "$<TARGET_FILE:gloinc>" -O2 -o "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-chain-tests"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/float_chains/main.gloin"
-        DEPENDS gloinc tests/float_chains/main.gloin ${GLOIN_STANDARD_MODULES} VERBATIM)
+        DEPENDS gloinc tests/float_chains/main.gloin tests/support/float_cases.gloin
+            ${GLOIN_STANDARD_MODULES} VERBATIM)
     add_custom_target(gloin_float_chain_tests ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-chain-tests"
         "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-chain-fixture-O0" "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-chain-fixture-O2")
     add_test(NAME GloinFloatChainSmoke.Jit
@@ -587,7 +589,8 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-batch-tests"
         COMMAND "$<TARGET_FILE:gloinc>" -O2 -o "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-batch-tests"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/float_batches/main.gloin"
-        DEPENDS gloinc tests/float_batches/main.gloin ${GLOIN_STANDARD_MODULES} VERBATIM)
+        DEPENDS gloinc tests/float_batches/main.gloin tests/support/float_cases.gloin
+            ${GLOIN_STANDARD_MODULES} VERBATIM)
     add_custom_target(gloin_float_batch_tests ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-batch-tests"
         "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-batch-fixture-O0" "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-batch-fixture-O2")
     add_test(NAME GloinFloatBatchSmoke.Jit
@@ -599,10 +602,8 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     set_tests_properties(GloinFloatBatchSmoke.NativeO0 GloinFloatBatchSmoke.NativeO2
         GloinFloatBatchSmoke.Jit GloinFloatBatchSmoke.Structure PROPERTIES TIMEOUT 90)
 
-    # This driver launches 122 JIT cases, including intentional traps. Hosted
-    # x86_64 took 53 seconds alone and 89.5 seconds under four-worker load,
-    # with another parallel run exceeding 90 seconds. Keep child deadlines
-    # and assertions intact, and serialize this aggregate matrix.
+    # The 122 cases share 64 JIT launches. All intentional traps run in
+    # separate children. Keep this matrix serial to avoid compiler contention.
     set_tests_properties(GloinFloatBatchSmoke.Jit PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
 
     add_executable(gloin_lower_ir tests/support/lower_ir.cpp)
@@ -662,7 +663,8 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-tests"
         COMMAND "$<TARGET_FILE:gloinc>" -O2 -o "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-tests"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/float_batches/schedule.gloin"
-        DEPENDS gloinc tests/float_batches/schedule.gloin ${GLOIN_STANDARD_MODULES} VERBATIM)
+        DEPENDS gloinc tests/float_batches/schedule.gloin tests/support/float_cases.gloin
+            ${GLOIN_STANDARD_MODULES} VERBATIM)
     add_custom_target(gloin_float_schedule_tests ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-tests"
         "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-fixture-O0" "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-fixture-O2")
     add_test(NAME GloinFloatScheduleSmoke.Jit
@@ -674,7 +676,7 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     set_tests_properties(GloinFloatScheduleSmoke.NativeO0 GloinFloatScheduleSmoke.NativeO2
         GloinFloatScheduleSmoke.Jit GloinFloatScheduleSmoke.Structure PROPERTIES TIMEOUT 90)
 
-    # Instrumented compiler startup is paid for each JIT case. All four drivers
+    # Instrumented compiler startup is paid for each JIT child. All four drivers
     # hit their former 90-second aggregate limit on hosted macOS; Linux ASan
     # reproduced the timeouts. Avoid competition between these large matrices
     # and keep each child-process deadline and semantic assertion unchanged.

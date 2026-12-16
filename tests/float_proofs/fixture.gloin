@@ -198,19 +198,17 @@ def evaluate32(mode: string, value: f32) -> f32 {
     return finite;
 }
 
-def main() -> i32 {
-    if process.arg_count() != 4 { return 2; }
-
+def execute(index: u64) -> i32 {
     def mut owner: arena.GeneralArena = arena.GeneralArena.create();
     defer owner.free();
 
     def width: result<string> = process.arg(&owner, 1);
     if width.erroneous { return 2; }
 
-    def mode: result<string> = process.arg(&owner, 2);
+    def mode: result<string> = process.arg(&owner, index);
     if mode.erroneous { return 2; }
 
-    def text: result<string> = process.arg(&owner, 3);
+    def text: result<string> = process.arg(&owner, index + 1);
     if text.erroneous { return 2; }
 
     if strings.equal(width.value, "64") {
@@ -233,6 +231,21 @@ def main() -> i32 {
         if formatted.erroneous { return 1; }
 
         std.println(formatted.value);
+    }
+
+    return 0;
+}
+
+def main() -> i32 {
+    def count: u64 = process.arg_count();
+    if count < 4 || count % 2 != 0 { return 2; }
+
+    // One width followed by mode/value pairs. A case may print several lines.
+    for def mut i: u64 = 2; i < count; i = i + 2 {
+        if i > 2 { std.print("|"); }
+
+        def status: i32 = execute(i);
+        if status != 0 { return status; }
     }
 
     return 0;

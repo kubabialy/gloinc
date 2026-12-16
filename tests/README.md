@@ -116,7 +116,9 @@ parks both readers and verifies that B completes before A receives its byte.
 under native O0, native O2, and JIT: signed zero, subnormal rounding, separate
 rounding, scaling/division chains, branches, shrinking and growing loops, late
 backedge inputs, mutable aliases, discarded overflow, and observable trap order.
-Its structural driver checks 24 named f32/f64 kernels in LLVM-dialect output,
+JIT groups the 33 successful f32 and 40 successful f64 cases by width.
+Each of the 17 expected traps keeps a separate process, for 19 JIT launches.
+The structural driver checks 24 named f32/f64 kernels in LLVM-dialect output,
 requiring redundant finite checks to disappear and necessary checks to remain.
 See [floating SSA bounds](../docs/lowering.md#floating-ssa-bounds-2026-10-19).
 
@@ -1007,7 +1009,8 @@ verify raw-view IR and exact/short copies at native guard-page boundaries.
 ## Floating check chains
 
 `tests/float_chains` adds 68 execution cases in each of native O0, native O2,
-and JIT, plus 24 structural f32/f64 cases. It covers straight-line arithmetic
+and JIT, plus 24 structural f32/f64 cases. The JIT driver uses 32 launches,
+one group of 19 successes per width and 30 isolated traps. It covers straight-line arithmetic
 trees, discarded and escaping results, barriers, signed zero, subnormal
 underflow, separate rounding, and overflow that would otherwise be masked by
 zero multiplication or cancellation. Structural checks verify external-input
@@ -1017,15 +1020,17 @@ freezing, including independent intervening arithmetic. The four
 ## Checked private-array batches
 
 The eight `GloinFloatBatchSmoke` tests are part of `check-core`.
-The 122-case JIT driver runs serially with a 240-second aggregate deadline;
-individual child deadlines and all assertions remain unchanged. Hosted x86_64
-recorded 53.41 seconds serially and 89.54 seconds under parallel load, with a
-separate run exceeding the former 90-second aggregate limit. GIR/operand-trap
+The 122-case JIT driver runs serially with a 240-second aggregate deadline
+and a 10-second limit per child. It uses 64 compiler launches. Two groups
+each run 30 successful cases at one width, delimiting outputs with `|` so
+the driver can check every result byte for byte, including multiline output.
+The 50 expected traps and 12 other successes run individually. Native O0
+and O2 each retain all 122 separate child processes. GIR/operand-trap
 matrices also run serially on macOS and Linux: hosted macOS exhausted a
 10-second child compile deadline under four-worker contention. That child
 deadline remains unchanged. All four floating JIT drivers run serially;
 sanitizer builds allow 360 seconds per driver because instrumented startup is
-paid for every case. The hosted macOS sanitizer run and a local Linux sanitizer
+paid for every child. The hosted macOS sanitizer run and a local Linux sanitizer
 run both exceeded the former 90-second aggregate limits.
 `tests/float_batches` contains 122 source execution cases per JIT/native O0/native O2
 mode and 42 source structural cases. The mixed-IR driver checks 28 structural
@@ -1051,7 +1056,9 @@ consumers that cannot anchor another check, fast-math rejection, and external
 or loaded poison/undef. Native failures must match the control trap signal.
 
 The four `GloinFloatScheduleSmoke` tests run 62 semantic cases in each of JIT,
-native O0 and native O2, plus 24 structural cases. They cover the scheduling
+native O0 and native O2, plus 24 structural cases. JIT uses two groups of 19
+successes, 24 isolated traps and 24 independent control processes. These
+50 launches preserve the signal comparison for every trap. The tests cover the scheduling
 hint's size/budget boundaries, overlapping views, overflow before clamps, signed
 zero, underflow and separate rounding. All drivers and fixtures are Gloin.
 
