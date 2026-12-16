@@ -116,7 +116,9 @@ parks both readers and verifies that B completes before A receives its byte.
 under native O0, native O2, and JIT: signed zero, subnormal rounding, separate
 rounding, scaling/division chains, branches, shrinking and growing loops, late
 backedge inputs, mutable aliases, discarded overflow, and observable trap order.
-Its structural driver checks 24 named f32/f64 kernels in LLVM-dialect output,
+JIT groups the 33 successful f32 and 40 successful f64 cases by width.
+Each of the 17 expected traps keeps a separate process, for 19 JIT launches.
+The structural driver checks 24 named f32/f64 kernels in LLVM-dialect output,
 requiring redundant finite checks to disappear and necessary checks to remain.
 See [floating SSA bounds](../docs/lowering.md#floating-ssa-bounds-2026-10-19).
 
