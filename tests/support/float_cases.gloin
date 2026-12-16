@@ -1,0 +1,131 @@
+import "@arena";
+import "@process";
+import "@std";
+import "@strings";
+import "@time";
+
+def cleanup_child(child: &process.Child) -> void {
+    def closed: result<void> = child.close();
+    if closed.erroneous { std.println(closed.error.message); }
+}
+
+def pub single(executable: string, fixture: string, width: string, mode: string, value: string, expected: string, trap: bool) -> bool {
+    def native_args: [string; 3] = {width, mode, value};
+    def jit_args: [string; 6]    = {"--jit", fixture, "--", width, mode, value};
+    def mut args: [const string] = native_args[..];
+
+    if !strings.is_empty(fixture) { args = jit_args[..]; }
+
+    def outputs: [string; 1] = {expected};
+    if run_cases(executable, args, outputs[..], trap) { return true; }
+
+    std.println(width);
+    std.println(mode);
+    std.println(value);
+
+    return false;
+}
+
+def run_cases(executable: string, args: [const string], expected: [const string], trap: bool) -> bool {
+    def mut owner: arena.GeneralArena = arena.GeneralArena.create();
+    defer owner.free();
+
+    def started: result<process.Child> = process.start_piped(&owner, executable, args);
+
+    if started.erroneous { std.println(started.error.message); return false; }
+
+    def mut child: process.Child = started.value;
+    defer cleanup_child(&child);
+
+    def input: [u8; 0]                   = zeroed;
+    def mut output: [u8; 1024]           = zeroed;
+    def mut errors: [u8; 4096]           = zeroed;
+    def captured: result<process.Output> = child.communicate(input[..], output[..], errors[..], time.Duration {nanoseconds: 10000000000});
+
+    if captured.erroneous { std.println(captured.error.message); return false; }
+
+    def outcome: process.Output = captured.value;
+    def stdout: string          = strings.view_bytes(outcome.stdout);
+
+    if trap {
+        return expected.len == 1 && !outcome.status.exited && outcome.status.signal != 0
+            && strings.equal(stdout, expected[0]);
+    }
+
+    if !outcome.status.success() || outcome.stderr.len != 0 {
+        std.println(strings.view_bytes(outcome.stderr));
+        std.println(stdout);
+
+        return false;
+    }
+
+    // Compare each case independently, including embedded newlines and signed zero.
+    def split: result<strings.SplitCursor> = strings.SplitCursor.create(stdout, "|");
+    if split.erroneous { return false; }
+
+    def mut cursor: strings.SplitCursor = split.value;
+
+    for def mut i: u64 = 0; i < expected.len; i = i + 1 {
+        def item: strings.TextItem = cursor.next();
+
+        if item.end || !strings.equal(item.value, expected[i]) {
+            if expected.len > 1 {
+                std.println(args[4 + 2 * i]);
+                std.println(args[5 + 2 * i]);
+            }
+
+            std.println(item.value);
+            std.println(expected[i]);
+
+            return false;
+        }
+    }
+
+    def extra: strings.TextItem = cursor.next();
+
+    return extra.end;
+}
+
+// Successful cases borrow their mode, input and expected output until verify().
+// The largest group has 40 cases. Four arguments precede the mode/value pairs.
+def pub struct Group {
+    def mut args: [string; 84],
+    def mut outputs: [string; 40],
+    def mut count: u64,
+
+    def pub static empty() -> Group {
+        return Group { args: zeroed, outputs: zeroed, count: 0 };
+    }
+
+    def pub add(self: &Group, mode: string, value: string, expected: string) -> void {
+        self.args[4 + 2 * self.count] = mode;
+        self.args[5 + 2 * self.count] = value;
+        self.outputs[self.count]      = expected;
+        self.count                    = self.count + 1;
+    }
+
+    def pub verify(self: &Group, executable: string, fixture: string, width: string) -> bool {
+        if self.count == 0 { return false; }
+
+        // Native fixtures are already compiled. Keep their per-case process isolation.
+        if strings.is_empty(fixture) {
+            for def mut i: u64 = 0; i < self.count; i = i + 1 {
+                if !single(executable, fixture, width, self.args[4 + 2 * i], self.args[5 + 2 * i], self.outputs[i], false) { return false; }
+            }
+
+            return true;
+        }
+
+        self.args[0] = "--jit";
+        self.args[1] = fixture;
+        self.args[2] = "--";
+        self.args[3] = width;
+
+        if !run_cases(executable, self.args[..4 + 2 * self.count], self.outputs[..self.count], false) {
+            std.println(width);
+            return false;
+        }
+
+        return true;
+    }
+}

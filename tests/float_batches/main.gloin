@@ -3,87 +3,11 @@ import "@process";
 import "@std";
 import "@strings";
 import "@time";
+import "../support/float_cases";
 
 def cleanup_child(child: &process.Child) -> void {
     def closed: result<void> = child.close();
     if closed.erroneous { std.println(closed.error.message); }
-}
-
-def invoke_finite(executable: string, fixture: string, width: string, mode: string, value: string, expected: string, trap: bool) -> bool {
-    def native_args: [string; 3] = {width, mode, value};
-    def jit_args: [string; 6]    = {"--jit", fixture, "--", width, mode, value};
-    def mut args: [const string] = native_args[..];
-
-    if !strings.is_empty(fixture) { args = jit_args[..]; }
-
-    def outputs: [string; 1] = {expected};
-    if run_cases(executable, args, outputs[..], trap) { return true; }
-
-    std.println(width);
-    std.println(mode);
-    std.println(value);
-
-    return false;
-}
-
-def run_cases(executable: string, args: [const string], expected: [const string], trap: bool) -> bool {
-    def mut owner: arena.GeneralArena = arena.GeneralArena.create();
-    defer owner.free();
-
-    def started: result<process.Child> = process.start_piped(&owner, executable, args);
-
-    if started.erroneous { std.println(started.error.message); return false; }
-
-    def mut child: process.Child = started.value;
-    defer cleanup_child(&child);
-
-    def input: [u8; 0]                   = zeroed;
-    def mut output: [u8; 1024]           = zeroed;
-    def mut errors: [u8; 4096]           = zeroed;
-    def captured: result<process.Output> = child.communicate(input[..], output[..], errors[..], time.Duration {nanoseconds: 10000000000});
-
-    if captured.erroneous { std.println(captured.error.message); return false; }
-
-    def outcome: process.Output = captured.value;
-    def stdout: string          = strings.view_bytes(outcome.stdout);
-
-    if trap {
-        return expected.len == 1 && !outcome.status.exited && outcome.status.signal != 0
-            && strings.equal(stdout, expected[0]);
-    }
-
-    if !outcome.status.success() || outcome.stderr.len != 0 {
-        std.println(strings.view_bytes(outcome.stderr));
-        std.println(stdout);
-
-        return false;
-    }
-
-    // Compare each case independently, including embedded newlines and signed zero.
-    def split: result<strings.SplitCursor> = strings.SplitCursor.create(stdout, "|");
-    if split.erroneous { return false; }
-
-    def mut cursor: strings.SplitCursor = split.value;
-
-    for def mut i: u64 = 0; i < expected.len; i = i + 1 {
-        def item: strings.TextItem = cursor.next();
-
-        if item.end || !strings.equal(item.value, expected[i]) {
-            if expected.len > 1 {
-                std.println(args[4 + 2 * i]);
-                std.println(args[5 + 2 * i]);
-            }
-
-            std.println(item.value);
-            std.println(expected[i]);
-
-            return false;
-        }
-    }
-
-    def extra: strings.TextItem = cursor.next();
-
-    return extra.end;
 }
 
 def suite(executable: string, fixture: string) -> bool {
@@ -95,25 +19,13 @@ def suite(executable: string, fixture: string) -> bool {
     def ordinary_traps: [string; 7] = {"trap", "integer_overflow", "bounds", "bounds_subrange", "bounds_overlap", "bounds_offset", "maximum"};
 
     for def mut w: u64 = 0; w < 2; w = w + 1 {
-        if strings.is_empty(fixture) {
-            for def mut i: u64 = 0; i < 30; i = i + 1 {
-                if !invoke_finite(executable, fixture, widths[w], modes[i], values[i], expected[i], false) { return false; }
-            }
-        } else {
-            // Compile the 30 successful cases once per width. Traps must stay isolated.
-            def mut group: [string; 64] = zeroed;
-            group[0] = "--jit";
-            group[1] = fixture;
-            group[2] = "--";
-            group[3] = widths[w];
+        def mut group: float_cases.Group = float_cases.Group.empty();
 
-            for def mut i: u64 = 0; i < 30; i = i + 1 {
-                group[4 + 2 * i] = modes[i];
-                group[5 + 2 * i] = values[i];
-            }
-
-            if !run_cases(executable, group[..], expected[..], false) { std.println(widths[w]); return false; }
+        for def mut i: u64 = 0; i < 30; i = i + 1 {
+            group.add(modes[i], values[i], expected[i]);
         }
+
+        if !group.verify(executable, fixture, widths[w]) { return false; }
 
         def mut huge: string = "1e308";
         if w == 0 { huge = "3e38"; }
@@ -121,23 +33,23 @@ def suite(executable: string, fixture: string) -> bool {
         for def mut i: u64 = 0; i < 18; i = i + 1 {
             def mut output: string = "";
             if strings.equal(huge_traps[i], "effect") { output = "before\n"; }
-            if !invoke_finite(executable, fixture, widths[w], huge_traps[i], huge, output, true) { std.println(huge_traps[i]); return false; }
+            if !float_cases.single(executable, fixture, widths[w], huge_traps[i], huge, output, true) { std.println(huge_traps[i]); return false; }
         }
 
         for def mut i: u64 = 0; i < 7; i = i + 1 {
-            if !invoke_finite(executable, fixture, widths[w], ordinary_traps[i], "3", "", true) { std.println(ordinary_traps[i]); return false; }
+            if !float_cases.single(executable, fixture, widths[w], ordinary_traps[i], "3", "", true) { std.println(ordinary_traps[i]); return false; }
         }
 
-        if !invoke_finite(executable, fixture, widths[w], "skiplast", huge, "0\n", false)
-            || !invoke_finite(executable, fixture, widths[w], "zero_product", huge, "0\n", false)
-            || !invoke_finite(executable, fixture, widths[w], "empty_badmath", huge, "0\n", false)
-            || !invoke_finite(executable, fixture, widths[w], "empty_combined", huge, "0\n", false) { return false; }
+        if !float_cases.single(executable, fixture, widths[w], "skiplast", huge, "0\n", false)
+            || !float_cases.single(executable, fixture, widths[w], "zero_product", huge, "0\n", false)
+            || !float_cases.single(executable, fixture, widths[w], "empty_badmath", huge, "0\n", false)
+            || !float_cases.single(executable, fixture, widths[w], "empty_combined", huge, "0\n", false) { return false; }
     }
 
-    if !invoke_finite(executable, fixture, "32", "round", "1.0000001192092896", "0\n", false)
-        || !invoke_finite(executable, fixture, "64", "round", "1.0000000000000002", "0\n", false)
-        || !invoke_finite(executable, fixture, "32", "underflow", "1.401298464324817e-45", "0\n", false)
-        || !invoke_finite(executable, fixture, "64", "underflow", "4.9406564584124654e-324", "0\n", false) { return false; }
+    if !float_cases.single(executable, fixture, "32", "round", "1.0000001192092896", "0\n", false)
+        || !float_cases.single(executable, fixture, "64", "round", "1.0000000000000002", "0\n", false)
+        || !float_cases.single(executable, fixture, "32", "underflow", "1.401298464324817e-45", "0\n", false)
+        || !float_cases.single(executable, fixture, "64", "underflow", "4.9406564584124654e-324", "0\n", false) { return false; }
 
     std.println("122 floating batch execution cases passed");
 
