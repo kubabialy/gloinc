@@ -599,10 +599,8 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     set_tests_properties(GloinFloatBatchSmoke.NativeO0 GloinFloatBatchSmoke.NativeO2
         GloinFloatBatchSmoke.Jit GloinFloatBatchSmoke.Structure PROPERTIES TIMEOUT 90)
 
-    # This driver launches 122 JIT cases, including intentional traps. Hosted
-    # x86_64 took 53 seconds alone and 89.5 seconds under four-worker load,
-    # with another parallel run exceeding 90 seconds. Keep child deadlines
-    # and assertions intact, and serialize this aggregate matrix.
+    # The 122 cases share 64 JIT launches. All intentional traps run in
+    # separate children. Keep this matrix serial to avoid compiler contention.
     set_tests_properties(GloinFloatBatchSmoke.Jit PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
 
     add_executable(gloin_lower_ir tests/support/lower_ir.cpp)
@@ -674,7 +672,7 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     set_tests_properties(GloinFloatScheduleSmoke.NativeO0 GloinFloatScheduleSmoke.NativeO2
         GloinFloatScheduleSmoke.Jit GloinFloatScheduleSmoke.Structure PROPERTIES TIMEOUT 90)
 
-    # Instrumented compiler startup is paid for each JIT case. All four drivers
+    # Instrumented compiler startup is paid for each JIT child. All four drivers
     # hit their former 90-second aggregate limit on hosted macOS; Linux ASan
     # reproduced the timeouts. Avoid competition between these large matrices
     # and keep each child-process deadline and semantic assertion unchanged.

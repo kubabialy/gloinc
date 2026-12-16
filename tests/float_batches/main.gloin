@@ -10,14 +10,25 @@ def cleanup_child(child: &process.Child) -> void {
 }
 
 def invoke_finite(executable: string, fixture: string, width: string, mode: string, value: string, expected: string, trap: bool) -> bool {
-    def mut owner: arena.GeneralArena = arena.GeneralArena.create();
-    defer owner.free();
-
     def native_args: [string; 3] = {width, mode, value};
     def jit_args: [string; 6]    = {"--jit", fixture, "--", width, mode, value};
     def mut args: [const string] = native_args[..];
 
     if !strings.is_empty(fixture) { args = jit_args[..]; }
+
+    def outputs: [string; 1] = {expected};
+    if run_cases(executable, args, outputs[..], trap) { return true; }
+
+    std.println(width);
+    std.println(mode);
+    std.println(value);
+
+    return false;
+}
+
+def run_cases(executable: string, args: [const string], expected: [const string], trap: bool) -> bool {
+    def mut owner: arena.GeneralArena = arena.GeneralArena.create();
+    defer owner.free();
 
     def started: result<process.Child> = process.start_piped(&owner, executable, args);
 
@@ -34,14 +45,45 @@ def invoke_finite(executable: string, fixture: string, width: string, mode: stri
     if captured.erroneous { std.println(captured.error.message); return false; }
 
     def outcome: process.Output = captured.value;
-    def zero: u64               = 0;
+    def stdout: string          = strings.view_bytes(outcome.stdout);
 
-    if trap { return !outcome.status.exited && outcome.status.signal != 0 && strings.equal(strings.view_bytes(outcome.stdout), expected); }
+    if trap {
+        return expected.len == 1 && !outcome.status.exited && outcome.status.signal != 0
+            && strings.equal(stdout, expected[0]);
+    }
 
-    def ok: bool = outcome.status.success() && strings.equal(strings.view_bytes(outcome.stdout), expected) && outcome.stderr.len == zero;
-    if !ok { std.println(width); std.println(mode); std.println(value); std.println(strings.view_bytes(outcome.stdout)); std.println(expected); }
+    if !outcome.status.success() || outcome.stderr.len != 0 {
+        std.println(strings.view_bytes(outcome.stderr));
+        std.println(stdout);
 
-    return ok;
+        return false;
+    }
+
+    // Compare each case independently, including embedded newlines and signed zero.
+    def split: result<strings.SplitCursor> = strings.SplitCursor.create(stdout, "|");
+    if split.erroneous { return false; }
+
+    def mut cursor: strings.SplitCursor = split.value;
+
+    for def mut i: u64 = 0; i < expected.len; i = i + 1 {
+        def item: strings.TextItem = cursor.next();
+
+        if item.end || !strings.equal(item.value, expected[i]) {
+            if expected.len > 1 {
+                std.println(args[4 + 2 * i]);
+                std.println(args[5 + 2 * i]);
+            }
+
+            std.println(item.value);
+            std.println(expected[i]);
+
+            return false;
+        }
+    }
+
+    def extra: strings.TextItem = cursor.next();
+
+    return extra.end;
 }
 
 def suite(executable: string, fixture: string) -> bool {
@@ -53,8 +95,24 @@ def suite(executable: string, fixture: string) -> bool {
     def ordinary_traps: [string; 7] = {"trap", "integer_overflow", "bounds", "bounds_subrange", "bounds_overlap", "bounds_offset", "maximum"};
 
     for def mut w: u64 = 0; w < 2; w = w + 1 {
-        for def mut i: u64 = 0; i < 30; i = i + 1 {
-            if !invoke_finite(executable, fixture, widths[w], modes[i], values[i], expected[i], false) { return false; }
+        if strings.is_empty(fixture) {
+            for def mut i: u64 = 0; i < 30; i = i + 1 {
+                if !invoke_finite(executable, fixture, widths[w], modes[i], values[i], expected[i], false) { return false; }
+            }
+        } else {
+            // Compile the 30 successful cases once per width. Traps must stay isolated.
+            def mut group: [string; 64] = zeroed;
+            group[0] = "--jit";
+            group[1] = fixture;
+            group[2] = "--";
+            group[3] = widths[w];
+
+            for def mut i: u64 = 0; i < 30; i = i + 1 {
+                group[4 + 2 * i] = modes[i];
+                group[5 + 2 * i] = values[i];
+            }
+
+            if !run_cases(executable, group[..], expected[..], false) { std.println(widths[w]); return false; }
         }
 
         def mut huge: string = "1e308";
