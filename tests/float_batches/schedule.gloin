@@ -3,6 +3,7 @@ import "@process";
 import "@std";
 import "@strings";
 import "@time";
+import "../support/float_cases";
 
 def cleanup_child(child: &process.Child) -> void {
     def closed: result<void> = child.close();
@@ -41,7 +42,7 @@ def reference_trap(executable: string, fixture: string, width: string, value: st
     return outcome.status.signal;
 }
 
-def invoke_finite(executable: string, fixture: string, width: string, mode: string, value: string, expected: string, trap: bool) -> bool {
+def verify_trap(executable: string, fixture: string, width: string, mode: string, value: string) -> bool {
     def mut owner: arena.GeneralArena = arena.GeneralArena.create();
     defer owner.free();
 
@@ -68,16 +69,10 @@ def invoke_finite(executable: string, fixture: string, width: string, mode: stri
     def outcome: process.Output = captured.value;
     def zero: u64               = 0;
 
-    if trap {
-        def signal: i32 = reference_trap(executable, fixture, width, value);
+    def signal: i32 = reference_trap(executable, fixture, width, value);
 
-        return signal != 0 && !outcome.status.exited && outcome.status.signal == signal && strings.equal(strings.view_bytes(outcome.stdout), expected) && outcome.stderr.len == zero;
-    }
-
-    def ok: bool = outcome.status.success() && strings.equal(strings.view_bytes(outcome.stdout), expected) && outcome.stderr.len == zero;
-    if !ok { std.println(width); std.println(mode); std.println(value); std.println(strings.view_bytes(outcome.stdout)); std.println(expected); }
-
-    return ok;
+    return signal != 0 && !outcome.status.exited && outcome.status.signal == signal
+        && outcome.stdout.len == zero && outcome.stderr.len == zero;
 }
 
 def suite(executable: string, fixture: string) -> bool {
@@ -86,26 +81,45 @@ def suite(executable: string, fixture: string) -> bool {
     def expected: [string; 13] = {"6\n", "6\n", "6\n", "6\n", "6\n", "6\n", "1024\n", "196608\n", "6\n", "3\n", "6\n", "6\n", "768\n"};
 
     for def mut w: u64 = 0; w < 2; w = w + 1 {
+        def mut group: float_cases.Group = float_cases.Group.empty();
+
+        for def mut i: u64 = 0; i < 13; i = i + 1 {
+            group.add(modes[i], "3", expected[i]);
+        }
+
+        group.add("signedzero", "-0", "-0\n");
+        group.add("signedzero", "0", "0\n");
+        group.add("fixed16", "2000", "1024\n");
+        group.add("fixed16", "-2000", "-1024\n");
+
+        if w == 0 {
+            group.add("rounding", "1.0000001192092896", "0\n");
+            group.add("underflow", "1.401298464324817e-45", "0\n");
+        } else {
+            group.add("rounding", "1.0000000000000002", "0\n");
+            group.add("underflow", "4.9406564584124654e-324", "0\n");
+        }
+
+        if !group.verify(executable, fixture, widths[w]) { return false; }
+
+        // Each overflow has its own process and a matching scalar control.
         def mut huge: string = "1e308";
         if w == 0 { huge = "3e38"; }
 
         for def mut i: u64 = 0; i < 13; i = i + 1 {
-            if !invoke_finite(executable, fixture, widths[w], modes[i], "3", expected[i], false) { return false; }
-            if i != 9 && !invoke_finite(executable, fixture, widths[w], modes[i], huge, "", true) { return false; }
-        }
+            if strings.equal(modes[i], "signedzero") { continue; }
+            if !verify_trap(executable, fixture, widths[w], modes[i], huge) {
+                std.println(widths[w]);
+                std.println(modes[i]);
 
-        if !invoke_finite(executable, fixture, widths[w], "signedzero", "-0", "-0\n", false)
-            || !invoke_finite(executable, fixture, widths[w], "signedzero", "0", "0\n", false)
-            || !invoke_finite(executable, fixture, widths[w], "fixed16", "2000", "1024\n", false)
-            || !invoke_finite(executable, fixture, widths[w], "fixed16", "-2000", "-1024\n", false) { return false; }
+                return false;
+            }
+        }
     }
 
-    if !invoke_finite(executable, fixture, "32", "rounding", "1.0000001192092896", "0\n", false)
-        || !invoke_finite(executable, fixture, "64", "rounding", "1.0000000000000002", "0\n", false)
-        || !invoke_finite(executable, fixture, "32", "underflow", "1.401298464324817e-45", "0\n", false)
-        || !invoke_finite(executable, fixture, "64", "underflow", "4.9406564584124654e-324", "0\n", false) { return false; }
+    std.println("62 scheduling execution cases passed");
 
-    std.println("62 scheduling execution cases passed"); return true;
+    return true;
 }
 
 def occurrences(text: string, needle: string) -> u64 {

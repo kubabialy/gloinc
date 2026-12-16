@@ -1056,7 +1056,9 @@ consumers that cannot anchor another check, fast-math rejection, and external
 or loaded poison/undef. Native failures must match the control trap signal.
 
 The four `GloinFloatScheduleSmoke` tests run 62 semantic cases in each of JIT,
-native O0 and native O2, plus 24 structural cases. They cover the scheduling
+native O0 and native O2, plus 24 structural cases. JIT uses two groups of 19
+successes, 24 isolated traps and 24 independent control processes. These
+50 launches preserve the signal comparison for every trap. The tests cover the scheduling
 hint's size/budget boundaries, overlapping views, overflow before clamps, signed
 zero, underflow and separate rounding. All drivers and fixtures are Gloin.
 

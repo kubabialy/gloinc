@@ -663,7 +663,8 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-tests"
         COMMAND "$<TARGET_FILE:gloinc>" -O2 -o "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-tests"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/float_batches/schedule.gloin"
-        DEPENDS gloinc tests/float_batches/schedule.gloin ${GLOIN_STANDARD_MODULES} VERBATIM)
+        DEPENDS gloinc tests/float_batches/schedule.gloin tests/support/float_cases.gloin
+            ${GLOIN_STANDARD_MODULES} VERBATIM)
     add_custom_target(gloin_float_schedule_tests ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-tests"
         "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-fixture-O0" "${CMAKE_CURRENT_BINARY_DIR}/gloin-float-schedule-fixture-O2")
     add_test(NAME GloinFloatScheduleSmoke.Jit
