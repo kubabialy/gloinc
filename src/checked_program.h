@@ -136,7 +136,7 @@ struct ResolvedSymbol {
     bool is_mutable;
     SourceSpan span;
 };
-enum class SuspensionKind { Read, Write };
+enum class SuspensionKind { Read, ReadInto, Write };
 
 struct SemanticData {
     std::unordered_map<const CasePattern *, ConstantValue> case_values;

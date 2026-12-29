@@ -3,6 +3,7 @@ import "@net";
 import "@status";
 import "@task";
 import "@time";
+import "./bulk";
 import "./writes";
 
 def deferred first_byte(key: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
@@ -369,6 +370,7 @@ def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, 
 
     if code == 0 { code = exchange(exec, a, b, left, right, until.value, 1); }
     if code == 0 { code = exchange(exec, a, b, left, right, until.value, 2); }
+    if code == 0 && !bulk.verify(exec, b, right, until.value, expired.value) { code = 35; }
 
     def closed_b: result<void> = b.close(exec);
     def mut failed_b: bool     = false;
@@ -414,7 +416,7 @@ def main() -> i32 {
     defer close_socket(&right);
 
     def mut owner: task.Executor = task.Executor.closed();
-    // Include the acknowledgement write buffer alongside the saved read reply.
+    // One 1 KiB transfer buffer fits. A second full copy would exceed the budget.
     def opened: result<void> = owner.open(3, 2048, 2);
 
     if opened.erroneous { return 4; }

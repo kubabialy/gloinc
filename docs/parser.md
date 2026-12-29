@@ -84,7 +84,8 @@ Core mode accepts `def spawnable` with `spawn f(args)` and `def deferred` with
 `schedule(exec, f(args))`. The latter parses as a call. Semantic analysis
 resolves the callee and checks handle ownership under [SPEC-040](concurrency.md).
 
-Inside a deferred function, use `suspend net.read(key, deadline)` or
+Inside a deferred function, use `suspend net.read(key, deadline)`,
+`suspend net.read(key, data[..], deadline)` or
 `suspend net.write(key, bytes, deadline)`. Like `spawn`, the prefix binds to
 the qualified call before any infix operator. Semantic analysis checks the
 enclosing function, the operation and its operands. The retired keyword

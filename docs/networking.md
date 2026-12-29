@@ -109,11 +109,14 @@ error, close that socket. A zero-length read destination is an error. An empty
 write succeeds with `count == 0`. `read` returning `status.END` with zero bytes
 means the peer performed an orderly shutdown.
 
-On the 0.4.0 branch, a deferred function can use
+On the 0.4.0 branch a deferred function can read an owned 256-byte chunk
+with `suspend net.read(key, deadline)` or
+[read into a private array](concurrency.md#reading-into-a-private-byte-array)
+with `suspend net.read(key, data[..], deadline)`. A matching
 [`suspend net.write(key, bytes, deadline)`](concurrency.md#writing-from-a-deferred-function)
-on an executor-owned TCP connection. The executor handles would-block and
-returns the count for a single send of up to 256 bytes. Advance by that count
-and use the same deadline for the remaining bytes.
+can send the same array directly. Other sources use a bounded snapshot.
+The executor handles would-block. Advance by the actual count after each
+short transfer and reuse the deadline for the remaining bytes.
 
 ## Several sockets and half close
 

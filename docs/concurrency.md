@@ -25,7 +25,8 @@ operation at a time.
 | `spawn f(x)` | Copy arguments once in source order, reserve a worker slot and start one OS thread. The worker can finish before launch returns. | The caller consumes its worker handle at join. |
 | `schedule(exec, f(x))` | Copy arguments into an executor-owned frame and enqueue it. The body first runs when the owner drives the executor. | The driver consumes its task handle after driving the executor to completion. |
 | `suspend net.read(connection, deadline)` | Inside a deferred body, attempt a nonblocking read. On would-block, retain the continuation and register for readiness. | Resume the same frame on the same executor thread with one checked outcome. |
-| `suspend net.write(connection, bytes, deadline)` | Copy up to 256 bytes into the task frame and attempt a nonblocking send. Suspend on backpressure. | Resume with `result<net.WriteOutcome>` after one successful send, an empty write or a failure. |
+| `suspend net.read(connection, buffer, deadline)` | Read into a nonempty range of a private mutable byte array kept in the frame. | Resume with `result<net.ReadOutcome>` containing a count and state, or an error. |
+| `suspend net.write(connection, bytes, deadline)` | Send a range from task-owned storage. Suspend on backpressure. | Resume with `result<net.WriteOutcome>` after one successful send, an empty write or a failure. |
 
 Use `def spawnable` for worker entry points and `def deferred` for cooperative
 entry points. A spawnable function may also be called synchronously. A deferred
@@ -334,6 +335,50 @@ live across a suspension point.
 The driver checks admission and transfers each successful handle exactly once.
 `drive_and_join` consumes it on the scheduling executor.
 
+### Reading into a private byte array
+
+The two-argument form keeps the 256-byte `net.ReadChunk` contract. For larger
+transfers use `suspend net.read(key, data[start..end], until)` with a mutable
+local `[u8; N]`. Use `data[..]` for the whole array. The compiler checks the
+slice bounds and keeps the array in the task frame. Pass the slice expression
+directly. A stored slice, a borrowed argument or a read-only array cannot serve
+as the destination.
+
+On success, `state` is `status.OK` with a positive count or `status.END` with
+count zero at EOF. The executor handles would-block internally. An empty
+destination fails with `status.INVALID`. A short read only overwrites the
+first `count` bytes of the requested range. All other bytes retain their
+previous values, including the unread tail. Check the count before using them.
+
+This example echoes one read. It reuses the same 16 KiB array for every
+partial write and shares a single absolute deadline across all operations.
+
+```gloin
+def deferred echo_once(key: net.ConnectionKey, until: time.Deadline) -> result<u64> {
+    def mut data: [u8; 16384]         = zeroed;
+    def part: result<net.ReadOutcome> = suspend net.read(key, data[..], until);
+
+    if part.erroneous { return part.error; }
+
+    def mut offset: u64 = 0;
+
+    while offset < part.value.count {
+        def sent: result<net.WriteOutcome> = suspend net.write(key, data[offset..part.value.count], until);
+        if sent.erroneous { return sent.error; }
+
+        offset = offset + sent.value.count;
+    }
+
+    return offset;
+}
+```
+
+Budget for the entire array, live values and completion storage when opening
+the executor. Even a single use of a subrange can require the whole backing
+array to survive. An array shared by several read and write sites is charged
+once per task. If the aligned frame does not fit, `schedule` returns
+`status.WOULD_BLOCK` before the body runs.
+
 ### Writing from a deferred function
 
 Inside `def deferred`, use `suspend net.write(key, bytes, deadline)`. The operands,
@@ -342,10 +387,17 @@ in order, are a `net.ConnectionKey`, a `[const u8]` slice and an absolute
 `data[..]` for a whole array. The compiler checks the standard `@net` module
 and requires the same result handling as an ordinary fallible call.
 
-Each task whose body contains a write reserves one 256-byte buffer in its
-frame, shared by all its write sites. Each execution copies the first
-`min(bytes.len, 256)` bytes before suspension. The driver retries that copy
-on writable readiness until the socket accepts bytes or the operation fails.
+For a slice of a private local byte array, the driver can send the entire
+range directly from the frame. This includes a subrange of the destination of
+a previous read. The compiler keeps the array alive even if the write is its
+last use. Existing callers sending from large private arrays may need to
+increase the executor's frame budget. A single write can now exceed 256 bytes.
+
+For sources the compiler cannot identify as a private array, including a
+field of an owned `ReadChunk`, the task still snapshots up to 256 bytes into
+one shared frame buffer before suspension. Only tasks with such writes reserve
+that buffer. In both cases the driver retries the same range on writable
+readiness until the socket accepts bytes or the operation fails.
 An immediate outcome still queues the continuation at the FIFO tail.
 On success `would_block` is false. An empty write returns zero. A nonempty
 write returns a positive count that can be shorter than the requested range.
@@ -423,7 +475,8 @@ client sends the next. The fixture also cancels a task at its second read and
 interleaves two instances of one function that take different branches before
 a loop. The
 [write cases](../tests/fixtures/executor/writes.gloin) echo a read and send a
-257-byte payload across multiple writes.
+257-byte payload across multiple writes. The [bulk fixture](../tests/fixtures/executor/bulk.gloin)
+checks admission, subranges, EOF and reuse of a single frame buffer.
 Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
 
 `exec.cancel(handle)` requests cancellation on the scheduling executor. The owner
@@ -451,7 +504,7 @@ socket only on its owner thread. Existing freely copied `net.Socket` values
 cannot be adopted safely. Reject a second simultaneous read or a second
 simultaneous write with `status.IN_PROGRESS` before transferring any bytes.
 
-The first read returns `result<net.ReadChunk>`. This value contains a
+The two-argument read returns `result<net.ReadChunk>`. This value contains a
 count and a fixed array of 256 initialized bytes. A positive count is one read,
 possibly short. Zero means EOF. Bytes beyond the count are zero. The executor
 retains the frame and buffer until the registration ends. The caller may keep
@@ -514,8 +567,8 @@ arena slice in the same example must fail checking.
 | Worker launch | Copy argument representation bytes, reserve one task record, aligned result storage, one native thread and its host stack. Report stack reservation and actual commitment separately for each host. |
 | Worker join | May wait indefinitely for work. Copy out at most the result representation and reap the native thread once. |
 | Schedule | Charge the compiler-known frame size including live locals, read storage, defers and result slot. One ready entry per frame. No native thread per task. |
-| Pending read | One registration and at most one 256-byte payload per pending read, plus metadata. A completed frame retains its result until collection. |
-| Pending write | One registration. The task keeps its 256-byte write buffer charged to the frame budget until collection. Read-only tasks pay no write-buffer cost. |
+| Pending read | One registration. The two-argument read uses the inline 256-byte reply. A destination range uses the task's private array. |
+| Pending write | One registration. Use a private array directly or share a single 256-byte snapshot for other sources. The frame stays charged until collection. |
 | Driver turn | One continuation followed by readiness processing bounded by the socket/registration limits. User code between suspension points has no time bound. |
 
 Future tests must use the checked parser, semantic analysis, CheckedProgram

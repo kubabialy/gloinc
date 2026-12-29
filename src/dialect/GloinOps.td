@@ -735,8 +735,14 @@ def SuspendReadOp : Gloin_Op<"suspend_read"> {
     let results = (outs GloinResult:$reply);
     let hasVerifier = 1;
 }
+def SuspendReadIntoOp : Gloin_Op<"suspend_read_into"> {
+    let summary = "Read into a checked range of a private byte array in the task frame";
+    let arguments = (ins GloinStruct:$connection, GloinSlice:$bytes, GloinStruct:$deadline);
+    let results = (outs GloinResult:$reply);
+    let hasVerifier = 1;
+}
 def SuspendWriteOp : Gloin_Op<"suspend_write"> {
-    let summary = "Copy a bounded byte prefix and suspend until a stream write makes progress";
+    let summary = "Suspend until a stream write from task-owned storage makes progress";
     let arguments = (ins GloinStruct:$connection, GloinSlice:$bytes, GloinStruct:$deadline);
     let results = (outs GloinResult:$reply);
     let hasVerifier = 1;

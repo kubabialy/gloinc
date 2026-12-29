@@ -1,0 +1,120 @@
+import "@net";
+import "@status";
+import "@task";
+import "@time";
+
+// Even when this is the last use of the array, the read may finish later.
+def deferred oversized(key: net.ConnectionKey, deadline: time.Deadline) -> result<u64> {
+    def mut bytes: [u8; 16384]        = zeroed;
+    def part: result<net.ReadOutcome> = suspend net.read(key, bytes[..], deadline);
+
+    if part.erroneous { return part.error; }
+
+    return part.value.count;
+}
+
+def deferred exchange(key: net.ConnectionKey, deadline: time.Deadline, expired: time.Deadline) -> result<u64> {
+    def mut data: [u8; 1027]           = {93; 1027};
+    def empty: result<net.ReadOutcome> = suspend net.read(key, data[1..1], deadline);
+
+    if !empty.erroneous { return error("empty read succeeded"); }
+    if empty.error.code != status.INVALID { return empty.error; }
+
+    def late: result<net.ReadOutcome> = suspend net.read(key, data[..], expired);
+    if !late.erroneous { return error("expired read succeeded"); }
+    if late.error.code != status.TIMED_OUT { return late.error; }
+
+    def mut end: u64 = 1;
+
+    while end < 1026 {
+        def part: result<net.ReadOutcome> = suspend net.read(key, data[end..1026], deadline);
+        if part.erroneous { return part.error; }
+        if part.value.state != status.OK || part.value.count == 0 { return error("short input"); }
+
+        end = end + part.value.count;
+    }
+
+    // The final read must leave all previously received bytes untouched.
+    def last: result<net.ReadOutcome> = suspend net.read(key, data[1..1026], deadline);
+    if last.erroneous { return last.error; }
+    if last.value.state != status.END || last.value.count != 0 { return error("expected EOF"); }
+    if data[0] != 93 || data[1026] != 93 { return error("read outside range"); }
+
+    def mut pos: u64 = 1;
+
+    while pos < end {
+        def sent: result<net.WriteOutcome> = suspend net.write(key, data[pos..end], deadline);
+        if sent.erroneous { return sent.error; }
+        if sent.value.would_block || sent.value.count == 0 { return error("no progress"); }
+
+        pos = pos + sent.value.count;
+    }
+
+    return pos - 1;
+}
+
+def pub verify(exec: &const task.Executor, key: net.ConnectionKey, peer: &net.Socket,
+    deadline: time.Deadline, expired: time.Deadline) -> bool {
+    def large: result<task.Deferred<u64>> = schedule(exec, oversized(key, deadline));
+
+    if !large.erroneous {
+        def unexpected: task.Deferred<u64> = large.value;
+
+        exec.cancel(unexpected);
+
+        def drained: result<u64> = exec.drive_and_join(unexpected);
+        if drained.erroneous { return false; }
+
+        return false;
+    }
+
+    if large.error.code != status.WOULD_BLOCK { return false; }
+
+    def mut payload: [u8; 1025] = {73; 1025};
+    payload[0]    = 0;
+    payload[256]  = 128;
+    payload[1024] = 255;
+
+    def mut offset: u64 = 0;
+
+    while offset < 1025 {
+        def part: result<net.WriteOutcome> = peer.write(payload[offset..]);
+        if part.erroneous { return false; }
+        if part.value.count == 0 { return false; }
+
+        offset = offset + part.value.count;
+    }
+
+    def ended: result<void> = peer.shutdown_write();
+    if ended.erroneous { return false; }
+
+    def started: result<task.Deferred<u64>> = schedule(exec, exchange(key, deadline, expired));
+    if started.erroneous { return false; }
+
+    def h: task.Deferred<u64> = started.value;
+    def done: result<u64>     = exec.drive_and_join(h);
+
+    if done.erroneous { return false; }
+    if done.value != 1025 { return false; }
+
+    def mut echoed: [u8; 1025] = zeroed;
+    offset = 0;
+
+    while offset < 1025 {
+        def ready: result<i32> = peer.wait(net.READABLE, 2000);
+        if ready.erroneous { return false; }
+        if ready.value == 0 { return false; }
+
+        def part: result<net.ReadOutcome> = peer.read(echoed[offset..]);
+        if part.erroneous { return false; }
+        if part.value.state != status.OK || part.value.count == 0 { return false; }
+
+        offset = offset + part.value.count;
+    }
+
+    for def mut i: u64 = 0; i < 1025; i = i + 1 {
+        if echoed[i] != payload[i] { return false; }
+    }
+
+    return true;
+}

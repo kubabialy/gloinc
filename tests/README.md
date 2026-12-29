@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1330 tests on Linux** and **1331 on Apple Silicon macOS**.
+CTest discovers **1332 tests on Linux** and **1333 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -82,7 +82,7 @@ CTest discovers **1330 tests on Linux** and **1331 on Apple Silicon macOS**.
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
 | ExecutorRuntimeTest | 17 |
-| DeferredExecutionTest | 6 |
+| DeferredExecutionTest | 8 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
 | EnumTest | 3 |
@@ -914,6 +914,11 @@ and rejection of runtime calls in constant initializers.
 `DeferredExecutionTest.SuspendRequiresDeferredIO` checks that a deferred echo produces
 one `gloin.suspend_read` and one `gloin.suspend_write`. It also verifies that
 the compiler rejects suspension on an ordinary value.
+The array regressions check `gloin.suspend_read_into` with a 16 KiB range,
+reject invalid destinations and require checked results. The
+[bulk fixture](fixtures/executor/bulk.gloin) runs with the two-client test.
+It rejects a 16 KiB task under a 2 KiB budget, then echoes 1,025 bytes using
+one private array, checks guards and expiry, and observes EOF after half-close.
 [The diagnostic API](../docs/diagnostics.md) documents the stage contracts.
 E2E tests use `compile_source` so a failed stage cannot reach external execution.
 The sixth E2E case executes a multiline call inside `if enabled` and returns 42.

@@ -16,8 +16,8 @@ def deferred echo(key: net.ConnectionKey, deadline: time.Deadline) -> result<u64
     return sent.value.count;
 }
 
-// Each trip borrows a new range of the private array. A 257-byte payload
-// requires more than one write even when the socket is always writable.
+// Force multiple sends across the former 256-byte boundary even when the
+// socket accepts a complete range. Each trip creates a fresh slice.
 def deferred send_large(key: net.ConnectionKey, deadline: time.Deadline, expired: time.Deadline) -> result<u64> {
     def mut bytes: [u8; 257] = {23; 257};
     bytes[0]   = 0;
@@ -34,9 +34,12 @@ def deferred send_large(key: net.ConnectionKey, deadline: time.Deadline, expired
     def mut offset: u64 = 0;
 
     while offset < 257 {
-        def sent: result<net.WriteOutcome> = suspend net.write(key, bytes[offset..], deadline);
+        def mut end: u64 = 257;
+        if offset < 256 { end = 256; }
+
+        def sent: result<net.WriteOutcome> = suspend net.write(key, bytes[offset..end], deadline);
         if sent.erroneous { return sent.error; }
-        if sent.value.would_block || sent.value.count == 0 || sent.value.count > 256 {
+        if sent.value.would_block || sent.value.count == 0 || sent.value.count > end - offset {
             return error("invalid write progress");
         }
 

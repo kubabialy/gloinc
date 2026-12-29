@@ -1374,9 +1374,12 @@ mlir::Value CodeGen::gen_expression_impl(const Expression *expr) {
         const auto &call = static_cast<const CallExpression &>(*suspension->expr);
         auto reply = source_type(checked_data->types.at(expr));
         auto connection = gen_expression(call.arguments[0].get());
-        if (kind->second == SuspensionKind::Write) {
+        if (kind->second != SuspensionKind::Read) {
             auto bytes = gen_expression(call.arguments[1].get());
             auto deadline = gen_expression(call.arguments[2].get());
+            if (kind->second == SuspensionKind::ReadInto)
+                return builder.create<gloin::SuspendReadIntoOp>(location(), reply, connection,
+                                                                bytes, deadline);
             return builder.create<gloin::SuspendWriteOp>(location(), reply, connection, bytes,
                                                          deadline);
         }

@@ -118,6 +118,61 @@ TEST_F(DeferredExecutionTest, SuspendRequiresDeferredIO) {
               std::string::npos);
 }
 
+TEST_F(DeferredExecutionTest, PrivateByteArrayUsesCheckedReadIntoAndWriteAcrossResume) {
+    const char *source = R"(
+        import "@net";
+        import "@time";
+        def deferred transfer(k: net.ConnectionKey, d: time.Deadline) -> result<u64> {
+            def mut data: [u8; 16386] = zeroed;
+            def part: result<net.ReadOutcome> = suspend net.read(k, data[1..16385], d);
+            if part.erroneous { return part.error; }
+            def sent: result<net.WriteOutcome> = suspend net.write(k, data[1..1 + part.value.count], d);
+            if sent.erroneous { return sent.error; }
+            return part.value.count - sent.value.count;
+        })";
+    mlir::MLIRContext context;
+    auto result = compile_source(source, "transfer.gloin", context);
+    std::ostringstream errors;
+    result.diagnostics->render(errors);
+    ASSERT_TRUE(result.success()) << errors.str();
+    int reads = 0, writes = 0;
+    result.module->walk([&](gloin::SuspendReadIntoOp) { ++reads; });
+    result.module->walk([&](gloin::SuspendWriteOp) { ++writes; });
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(writes, 1);
+
+    auto lowered = compile_source(source, "transfer.gloin", context, CompilationMode::Module,
+                                  CompilationOutput::LLVM);
+    lowered.diagnostics->render(errors);
+    ASSERT_TRUE(lowered.success()) << errors.str();
+}
+
+TEST_F(DeferredExecutionTest, ReadIntoRequiresPrivateMutableRangeAndCheckedOutcome) {
+    auto reject = [](const std::string &setup, const std::string &destination,
+                     const char *message) {
+        SCOPED_TRACE(setup + destination);
+        std::string source = R"(import "@net"; import "@time";
+            def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u64> {
+        )";
+        source += setup + "def r: result<net.ReadOutcome> = suspend net.read(k, " + destination +
+                  ", d); if r.erroneous { return r.error; } return r.value.count; }";
+        mlir::MLIRContext context;
+        auto result = compile_source(source, "bad_range.gloin", context);
+        std::ostringstream errors;
+        result.diagnostics->render(errors);
+        ASSERT_FALSE(result.success());
+        EXPECT_NE(errors.str().find(message), std::string::npos) << errors.str();
+    };
+    reject("def data: [u8; 8] = zeroed;", "data[..]", "mutable [u8]");
+    reject("def mut data: [u16; 8] = zeroed;", "data[..]", "mutable [u8]");
+    const std::string local = "def mut data: [u8; 8] = zeroed;";
+    reject(local, "data", "mutable [u8]");
+    reject(local + "def view: [u8] = data[..];", "view", "private local byte array");
+    reject(local + "def view: [u8] = data[..];", "view[1..]", "private local byte array");
+    reject(local + "def held: result<net.ReadOutcome> = suspend net.read(k, data[..], d);",
+           "data[..]", "must be checked");
+}
+
 TEST_F(DeferredExecutionTest, PrivateCounterCanCrossAnEntryOrGuardedRead) {
     for (const char *guard : {"", "if count == 0 { return 0; }"}) {
         SCOPED_TRACE(guard);

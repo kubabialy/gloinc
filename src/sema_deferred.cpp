@@ -63,23 +63,33 @@ std::shared_ptr<Type> Sema::check_suspend_io(const SuspendExpression *expression
     auto *name = member ? dynamic_cast<const Identifier *>(member->member.get()) : nullptr;
     auto *base = member ? dynamic_cast<const Identifier *>(member->left.get()) : nullptr;
     const bool writing = name && name->value == "write";
+    const bool into = name && name->value == "read" && call->arguments.size() == 3;
     if (!name || (!writing && name->value != "read") || !base ||
         current_scope->resolve(base->value) || !imports.contains(base->value) ||
         imports.at(base->value)->standard_name != "net" ||
-        call->arguments.size() != (writing ? 3u : 2u)) {
-        log_error("suspend expects net.read(connection, deadline) or net.write(connection, bytes, "
-                  "deadline)");
+        call->arguments.size() != (writing || into ? 3u : 2u)) {
+        log_error("suspend expects net.read(connection, deadline), net.read(connection, buffer, "
+                  "deadline) or net.write(connection, bytes, deadline)");
         return nullptr;
     }
     auto key = standard_record("net", "ConnectionKey");
     auto deadline = standard_record("time", "Deadline");
-    auto payload = standard_record("net", writing ? "WriteOutcome" : "ReadChunk");
+    auto payload = standard_record("net", writing ? "WriteOutcome"
+                                          : into  ? "ReadOutcome"
+                                                  : "ReadChunk");
     auto connection = check_expression(call->arguments[0].get());
-    if (writing) {
-        auto expected = std::make_shared<SliceType>(get_builtin_type("u8"), true);
+    if (writing || into) {
+        auto expected = std::make_shared<SliceType>(get_builtin_type("u8"), writing);
         auto bytes = check_typed_expression(call->arguments[1].get(), expected);
         if (!bytes || !bytes->equals(*expected)) {
-            log_error("suspend net.write expects a [const u8] byte slice");
+            log_error(writing ? "suspend net.write expects a [const u8] byte slice"
+                              : "suspend net.read expects a mutable [u8] destination");
+            return nullptr;
+        }
+        auto *range = dynamic_cast<const SliceExpression *>(call->arguments[1].get());
+        if (into && (!range || !dynamic_cast<const Identifier *>(range->left.get()) ||
+                     !recording->types.at(range->left.get()).is_array())) {
+            log_error("suspend net.read requires a slice of a private local byte array");
             return nullptr;
         }
     }
@@ -88,10 +98,12 @@ std::shared_ptr<Type> Sema::check_suspend_io(const SuspendExpression *expression
         !until->equals(*deadline)) {
         log_error(writing
                       ? "suspend net.write expects net.ConnectionKey, [const u8] and time.Deadline"
-                      : "suspend net.read expects net.ConnectionKey and time.Deadline");
+                  : into ? "suspend net.read expects net.ConnectionKey, [u8] and time.Deadline"
+                         : "suspend net.read expects net.ConnectionKey and time.Deadline");
         return nullptr;
     }
-    recording->suspensions.emplace(expression,
-                                   writing ? SuspensionKind::Write : SuspensionKind::Read);
+    recording->suspensions.emplace(expression, writing ? SuspensionKind::Write
+                                               : into  ? SuspensionKind::ReadInto
+                                                       : SuspensionKind::Read);
     return std::make_shared<ResultType>(payload);
 }
