@@ -1,3 +1,4 @@
+#include "deferred_readiness.h"
 #include "deferred_runtime.h"
 #include "executor_runtime.h"
 #include "net_runtime.h"
@@ -196,6 +197,60 @@ TEST(ExecutorRuntimeTest, WakeBelongsToOneSuspensionOfOneTask) {
     EXPECT_TRUE(exec.wake(key));
     ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
     EXPECT_EQ(exec.collect(replacement, {}), GLOIN_STD_OK);
+}
+
+TEST(ExecutorRuntimeTest, PersistentReadinessKeepsTheOppositeDirectionAndBufferedEOF) {
+    Peer peer;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
+    const int fd = peer.sockets[0];
+    Readiness queue;
+    Readiness::Batch events;
+    constexpr unsigned both = Readiness::read | Readiness::write;
+    ASSERT_EQ(queue.update(fd, 71, 0, Readiness::read), 0);
+    EXPECT_EQ(queue.wait(events, 0), 0);
+    ASSERT_EQ(queue.update(fd, 71, Readiness::read, both), 0);
+    ASSERT_EQ(queue.wait(events, 1000), 1);
+    EXPECT_EQ(events[0].key, 71u);
+    EXPECT_EQ(events[0].directions, Readiness::write);
+    EXPECT_EQ(events[0].error, 0);
+    ASSERT_EQ(queue.update(fd, 71, both, Readiness::read), 0);
+    EXPECT_EQ(queue.wait(events, 0), 0);
+    ASSERT_EQ(send(peer.sockets[1], "x", 1, 0), 1);
+    ASSERT_EQ(shutdown(peer.sockets[1], SHUT_WR), 0);
+    // Both the unread byte and the subsequent EOF stay observable until removal.
+    for (int expected : {1, 0}) {
+        ASSERT_EQ(queue.wait(events, 1000), 1);
+        EXPECT_EQ(events[0].key, 71u);
+        EXPECT_EQ(events[0].directions, Readiness::read);
+        EXPECT_EQ(events[0].error, 0);
+        char byte;
+        EXPECT_EQ(recv(fd, &byte, 1, MSG_DONTWAIT), expected);
+    }
+    ASSERT_EQ(queue.update(fd, 71, Readiness::read, 0), 0);
+    EXPECT_EQ(queue.wait(events, 0), 0);
+}
+
+TEST(ExecutorRuntimeTest, RemovingQueuedReadinessRetiresTheOldKey) {
+    Peer peer;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
+    const int fd = peer.sockets[0];
+    Readiness queue;
+    Readiness::Batch events;
+    ASSERT_EQ(queue.update(fd, 81, 0, Readiness::read), 0);
+    ASSERT_EQ(send(peer.sockets[1], "a", 1, 0), 1);
+    ASSERT_EQ(queue.update(fd, 81, Readiness::read, 0), 0);
+    ASSERT_EQ(queue.update(fd, 82, 0, Readiness::read), 0);
+    ASSERT_EQ(queue.wait(events, 1000), 1);
+    EXPECT_EQ(events[0].key, 82u);
+    EXPECT_EQ(events[0].directions, Readiness::read);
+    // No edge was consumed. The original byte must still be readable.
+    ASSERT_EQ(queue.wait(events, 0), 1);
+    EXPECT_EQ(events[0].key, 82u);
+    queue.reset();
+    ASSERT_EQ(queue.update(fd, 83, 0, Readiness::write), 0);
+    ASSERT_EQ(queue.wait(events, 1000), 1);
+    EXPECT_EQ(events[0].key, 83u);
+    EXPECT_EQ(events[0].directions, Readiness::write);
 }
 
 TEST(ExecutorRuntimeTest, GeneratedStepBridgeCopiesCompletionAndResumesPendingRead) {

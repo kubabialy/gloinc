@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1322 tests on Linux** and **1323 on Apple Silicon macOS**.
+CTest discovers **1324 tests on Linux** and **1325 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -81,7 +81,7 @@ CTest discovers **1322 tests on Linux** and **1323 on Apple Silicon macOS**.
 | TimeRandomRuntimeTest | 13 |
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
-| ExecutorRuntimeTest | 9 |
+| ExecutorRuntimeTest | 11 |
 | DeferredExecutionTest | 6 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
@@ -110,6 +110,9 @@ The [executor runtime tests](runtime/executor_test.cpp) fill a socket's send
 buffer, complete a read on that same socket, then drain the peer to resume
 the writer. They also cover duplicate writers, cancellation, close, expiry,
 empty writes, oversized requests and peer shutdown.
+The native readiness tests check independent read and write interest, data
+before EOF, repeated level-triggered notifications, removal of a queued event
+and re-registration with a new key on kqueue and epoll.
 
 The [two-connection executor fixture](fixtures/executor/two_connections.gloin) runs from
 a Gloin entry point in JIT and native O0/O2. It opens two loopback connections,
