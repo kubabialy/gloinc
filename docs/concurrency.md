@@ -279,7 +279,13 @@ With a tests-enabled `build` directory, run the driver regression from the repos
 `ctest --test-dir build -R '^DeferredExecutionTest\.GloinDrivesReaderAndMarkerOnOneThread$' --output-on-failure`.
 It runs the same source in JIT, native `-O0` and native `-O2`.
 
-The bridge reserves a read reply of 296 bytes plus bookkeeping per configured
+The [native bridge](../src/deferred_abi.h) makes each transferred descriptor
+nonblocking. A connection has one reader slot and one writer slot. The driver
+polls both directions in one entry, using the earlier deadline. A second
+operation in a busy direction fails with `IN_PROGRESS`. Closing the connection
+wakes both slots. Cancellation retires just the cancelled task's operation.
+
+The bridge reserves a 32-byte request and a 296-byte reply plus bookkeeping per configured
 slot on the supported 64-bit targets. The separate frame-byte budget covers
 the aligned argument, spill and completion storage. Admission briefly needs a
 second copy of the admitted frame while transferring it to the executor.

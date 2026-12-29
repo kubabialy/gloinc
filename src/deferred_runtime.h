@@ -1,30 +1,10 @@
 #pragma once
+#include "deferred_abi.h"
 #include "executor_runtime.h"
 #include "worker_runtime.h"
-#include <array>
 #include <poll.h>
 
 namespace gloin::tasks {
-// Native operation and completion layouts used by the checked read adapter.
-struct ReadRequest {
-    uint64_t connection, start, end;
-};
-struct ReadChunk {
-    uint64_t count;
-    std::array<uint8_t, 256> bytes;
-};
-struct ReadReply {
-    uint8_t failed;
-    ReadChunk value;
-    const char *message;
-    uint64_t length;
-    int32_t code, os_error;
-};
-// A null request asks the adapter to publish the failure in reply as its typed result.
-// 0 completes, 1 requests a read. A non-null reply enters the continuation.
-using Step = int32_t (*)(const void *args, void *result, void *saved, ReadRequest *request,
-                         const ReadReply *reply);
-
 class Driver {
   public:
     struct Limits {
@@ -40,7 +20,7 @@ class Driver {
     const void *reference() const { return address; }
     bool matches(const void *ref) const { return ref == address && *address == capability; }
     uint64_t connection_key() const;
-    // Transfer ownership only on success. Closing retires the key and wakes any pending read.
+    // Transfer ownership only on success. Closing retires the key and wakes both directions.
     int32_t attach(int fd, uint64_t &key);
     int32_t close_connection(uint64_t key);
     int32_t accept_connection(int listener, uint64_t &key, int32_t &os);
@@ -55,13 +35,15 @@ class Driver {
     struct Connection {
         int fd = -1;
         uint64_t key = 0;
-        Record *pending = nullptr;
+        Record *reader = nullptr;
+        Record *writer = nullptr;
+        Record *&pending(bool writing) { return writing ? writer : reader; }
     };
     Connection *lookup(uint64_t key);
     static Continuation run(void *frame, Wake wake) noexcept;
-    bool read(Record &record, Connection *connection);
-    void wake_reader(Connection &connection);
-    void poll_read(int timeout);
+    bool try_io(Record &record, Connection *connection);
+    void wake_pending(Record *&pending);
+    void poll_io(bool idle);
     const uint64_t capability;
     const uint64_t *const address;
     Executor executor;

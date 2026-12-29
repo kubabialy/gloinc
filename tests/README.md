@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1315 tests on Linux** and **1316 on Apple Silicon macOS**.
+CTest discovers **1318 tests on Linux** and **1319 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -81,7 +81,7 @@ CTest discovers **1315 tests on Linux** and **1316 on Apple Silicon macOS**.
 | TimeRandomRuntimeTest | 13 |
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
-| ExecutorRuntimeTest | 6 |
+| ExecutorRuntimeTest | 9 |
 | DeferredExecutionTest | 4 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
@@ -105,6 +105,11 @@ Maintained tests cover loops (SPEC-017), standard modules (SPEC-023), and local
 modules (SPEC-029). The CLI also exercises `core_counter.gloin`, `hello_world.gloin`,
 `arena_lab.gloin`, `module_lab.gloin`, `standard_library.gloin`, and
 `strings_lab.gloin`, `text_lab.gloin`, `numbers_lab.gloin`, `io_copy.gloin`, `io_filter.gloin`, `file_tool.gloin`, `math_lab.gloin`, `simulation_lab.gloin`, `config_reader.gloin`, `statistics_tool.gloin`, `network_http.gloin`, `http_client.gloin`, `http_stream.gloin`, `json.gloin`, and `module_discovery.gloin`. The `.gloin` files under `examples/` pass `gloinc --check` on macOS and Ubuntu ARM64.
+
+The [executor runtime tests](runtime/executor_test.cpp) fill a socket's send
+buffer, complete a read on that same socket, then drain the peer to resume
+the writer. They also cover duplicate writers, cancellation, close, expiry,
+empty writes, oversized requests and peer shutdown.
 
 The [two-connection executor fixture](fixtures/executor/two_connections.gloin) runs from
 a Gloin entry point in JIT and native O0/O2. It opens two loopback connections,
