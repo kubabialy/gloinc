@@ -289,13 +289,15 @@ TEST(LexerTest, SeparatesTypeKeywordsFromQuotedText) {
 }
 
 TEST(LexerTest, RecognizesReservedWordsWithoutRecognizingIdentifierPrefixes) {
-    Lexer lexer("fn spawn await switch match case default in break continue spawnable spawn_value "
-                "integer inside");
-    for (auto type : {GLOIN_TOKEN_FN, GLOIN_TOKEN_SPAWN, GLOIN_TOKEN_AWAIT, GLOIN_TOKEN_SWITCH,
-                      GLOIN_TOKEN_MATCH, GLOIN_TOKEN_CASE, GLOIN_TOKEN_DEFAULT, GLOIN_TOKEN_IN,
-                      GLOIN_TOKEN_BREAK, GLOIN_TOKEN_CONTINUE, GLOIN_TOKEN_SPAWNABLE})
+    Lexer lexer(
+        "fn spawn suspend await switch match case default in break continue spawnable spawn_value "
+        "suspend_value suspended integer inside");
+    for (auto type :
+         {GLOIN_TOKEN_FN, GLOIN_TOKEN_SPAWN, GLOIN_TOKEN_SUSPEND, GLOIN_TOKEN_LEGACY_AWAIT,
+          GLOIN_TOKEN_SWITCH, GLOIN_TOKEN_MATCH, GLOIN_TOKEN_CASE, GLOIN_TOKEN_DEFAULT,
+          GLOIN_TOKEN_IN, GLOIN_TOKEN_BREAK, GLOIN_TOKEN_CONTINUE, GLOIN_TOKEN_SPAWNABLE})
         EXPECT_EQ(lexer.next_token().type, type);
-    for (auto name : {"spawn_value", "integer", "inside"})
+    for (auto name : {"spawn_value", "suspend_value", "suspended", "integer", "inside"})
         ExpectToken(lexer.next_token(), GLOIN_TOKEN_IDENTIFIER, name);
     EXPECT_FALSE(lexer.diagnostics()->has_errors());
 }

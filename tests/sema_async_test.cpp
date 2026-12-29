@@ -67,24 +67,8 @@ TEST_F(SemaAsyncTest, AsyncTypes) {
         def main() -> void {
             def res: i32 = spawn foo(10); // Error: Deferred<i32> != i32
         }
-    )", true, "Type mismatch"); 
-
-    // Await Deferred
-    Check(R"(
-        def foo(x: i32) -> i32 { return x; }
-        def main() -> void {
-            def d: Deferred<i32> = spawn foo(10);
-            def res: i32 = await d;
-        }
-    )", false);
-    
-    // Await Non-Deferred
-    Check(R"(
-        def main() -> void {
-            def x: i32 = 10;
-            def res: i32 = await x;
-        }
-    )", true, "applied to non-deferred type");
+    )",
+          true, "Type mismatch");
 }
 
 TEST_F(SemaAsyncTest, DeferredFunction) {

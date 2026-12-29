@@ -4,11 +4,11 @@ import "@task";
 import "@time";
 
 def deferred echo(key: net.ConnectionKey, deadline: time.Deadline) -> result<u64> {
-    def read: result<net.ReadChunk> = await net.read(key, deadline);
+    def read: result<net.ReadChunk> = suspend net.read(key, deadline);
     if read.erroneous { return read.error; }
 
     def chunk: net.ReadChunk           = read.value;
-    def sent: result<net.WriteOutcome> = await net.write(key, chunk.bytes[..chunk.count], deadline);
+    def sent: result<net.WriteOutcome> = suspend net.write(key, chunk.bytes[..chunk.count], deadline);
 
     if sent.erroneous { return sent.error; }
     if sent.value.would_block { return error("write resumed without progress"); }
@@ -23,10 +23,10 @@ def deferred send_large(key: net.ConnectionKey, deadline: time.Deadline, expired
     bytes[0]   = 0;
     bytes[256] = 94;
 
-    def empty: result<net.WriteOutcome> = await net.write(key, bytes[..0], deadline);
+    def empty: result<net.WriteOutcome> = suspend net.write(key, bytes[..0], deadline);
     if empty.erroneous { return empty.error; }
 
-    def late: result<net.WriteOutcome> = await net.write(key, bytes[1..3], expired);
+    def late: result<net.WriteOutcome> = suspend net.write(key, bytes[1..3], expired);
     if !late.erroneous { return error("expired write succeeded"); }
     if late.error.code != status.TIMED_OUT { return late.error; }
     if empty.value.would_block || empty.value.count != 0 { return error("invalid empty write"); }
@@ -34,7 +34,7 @@ def deferred send_large(key: net.ConnectionKey, deadline: time.Deadline, expired
     def mut offset: u64 = 0;
 
     while offset < 257 {
-        def sent: result<net.WriteOutcome> = await net.write(key, bytes[offset..], deadline);
+        def sent: result<net.WriteOutcome> = suspend net.write(key, bytes[offset..], deadline);
         if sent.erroneous { return sent.error; }
         if sent.value.would_block || sent.value.count == 0 || sent.value.count > 256 {
             return error("invalid write progress");

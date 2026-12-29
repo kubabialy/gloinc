@@ -1484,19 +1484,10 @@ std::shared_ptr<Type> Sema::check_expression_impl(const Expression *expr) {
         }
         return nullptr;
 
-    } else if (const auto *await_expr = dynamic_cast<const AwaitExpression *>(expr)) {
+    } else if (const auto *suspension = dynamic_cast<const SuspendExpression *>(expr)) {
         if (recording)
-            return check_await_io(await_expr);
-        auto inner_type = check_expression(await_expr->expr.get());
-        if (!inner_type)
-            return nullptr;
-
-        if (const auto *deferred = dynamic_cast<const DeferredType *>(inner_type.get())) {
-            return deferred->value_type;
-        }
-
-        log_error("Error: 'await' applied to non-deferred type '" + inner_type->to_string() +
-                  "'\n");
+            return check_suspend_io(suspension);
+        log_error("suspend requires checked deferred I/O");
         return nullptr;
     }
 

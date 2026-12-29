@@ -16,7 +16,7 @@ def deferred reader(seed: u32, key: net.ConnectionKey, deadline: time.Deadline) 
     // Both locals must survive suspension in the entry block.
     def saved: u32                   = start_increment();
     def mut total: u32               = seed;
-    def reply: result<net.ReadChunk> = await net.read(key, deadline);
+    def reply: result<net.ReadChunk> = suspend net.read(key, deadline);
 
     if reply.erroneous { return reply.error; }
 

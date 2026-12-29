@@ -59,11 +59,11 @@ struct DeferredFrame {
     SmallVector<Value> frame_values;
 };
 
-// A byte range consumed by await_write is copied before suspension. Follow
+// A byte range consumed by suspend_write is copied before suspension. Follow
 // only representation bridges and the array projection, never a call or store.
-// The slice itself still fails the independent live-across-await check.
+// The slice itself still fails the lifetime check at each suspension.
 bool writeView(Operation *op) {
-    if (isa<AwaitWriteOp>(op))
+    if (isa<SuspendWriteOp>(op))
         return true;
     return isa<ToLayoutOp, FromLayoutOp, SliceFromArrayOp>(op) &&
            llvm::all_of(op->getUsers(), writeView);
@@ -87,7 +87,7 @@ bool privateStorage(Value address) {
 bool ownedReply(Value v) {
     if (auto payload = v.getDefiningOp<ResultValueOp>())
         v = payload.getOutcome();
-    return isa_and_nonnull<AwaitReadOp, AwaitWriteOp>(v.getDefiningOp());
+    return isa_and_nonnull<SuspendReadOp, SuspendWriteOp>(v.getDefiningOp());
 }
 
 // The resume edge bypasses definitions that ran on the previous native stack.
@@ -137,7 +137,7 @@ LogicalResult inspectCFG(func::FuncOp fn, DeferredFrame &plan) {
             plan.frame_values.push_back(v);
             return success();
         }
-        return wait->emitOpError("unsupported value or borrowed storage live across await");
+        return wait->emitOpError("unsupported value or borrowed storage live across suspension");
     };
     for (auto &block : fn.getBody()) {
         if (&block != &fn.front())
@@ -165,11 +165,11 @@ LogicalResult inspect(func::FuncOp fn, DeferredFrame &plan) {
         if (isa<SpawnOp, WorkerSlotsOp, ScheduleOp, DeferOp>(op))
             return op->emitOpError(
                 "nested launches and defer cleanup are unsupported in a deferred frame");
-        if (!isa<AwaitReadOp, AwaitWriteOp>(op))
+        if (!isa<SuspendReadOp, SuspendWriteOp>(op))
             return WalkResult::advance();
         if (op->getParentRegion() != &fn.getBody())
-            return op->emitOpError("await requires a block in the deferred control-flow graph");
-        plan.writes |= isa<AwaitWriteOp>(op);
+            return op->emitOpError("suspend requires a block in the deferred control-flow graph");
+        plan.writes |= isa<SuspendWriteOp>(op);
         plan.waits.push_back(op);
         return WalkResult::advance();
     });
@@ -221,7 +221,7 @@ bool checkedEndpoint(Operation *op, Type key, Type deadline) {
 }
 } // namespace
 
-LogicalResult gloin::AwaitReadOp::verify() {
+LogicalResult gloin::SuspendReadOp::verify() {
     auto ctx = getContext();
     auto bytes = LLVM::LLVMArrayType::get(IntegerType::get(ctx, 8), tasks::io_capacity);
     auto chunk = LLVM::LLVMStructType::getLiteral(ctx, {IntegerType::get(ctx, 64), bytes});
@@ -233,7 +233,7 @@ LogicalResult gloin::AwaitReadOp::verify() {
     return success();
 }
 
-LogicalResult gloin::AwaitWriteOp::verify() {
+LogicalResult gloin::SuspendWriteOp::verify() {
     auto ctx = getContext();
     auto bytes = GloinSliceType::get(ctx, IntegerType::get(ctx, 8), true);
     auto outcome = LLVM::LLVMStructType::getLiteral(
@@ -348,7 +348,7 @@ void dispatchResume(OpBuilder &b, Location loc, Block *start, Value reply, Value
 
 // Copy before returning from this step. The slice may point to a local on
 // the current native stack, which will no longer exist when the task resumes.
-Value snapshotWrite(OpBuilder &b, AwaitWriteOp write, Value saved) {
+Value snapshotWrite(OpBuilder &b, SuspendWriteOp write, Value saved) {
     auto loc = write.getLoc();
     auto slice = record(b, {LLVM::LLVMPointerType::get(b.getContext()), b.getI64Type()});
     auto view = as_layout(b, loc, write.getBytes(), slice);
@@ -401,9 +401,9 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
     for (auto v : plan.frame_values) {
         if (auto a = v.getDefiningOp<StackAllocOp>())
             spills.push_back(a.getElementType());
-        else if (v.getDefiningOp<AwaitReadOp>())
+        else if (v.getDefiningOp<SuspendReadOp>())
             spills.push_back(replyType);
-        else if (v.getDefiningOp<AwaitWriteOp>())
+        else if (v.getDefiningOp<SuspendWriteOp>())
             spills.push_back(writeType);
         else if (auto payload = v.getDefiningOp<ResultValueOp>())
             spills.push_back(payload.getLayoutType());
@@ -472,8 +472,8 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
                 b.create<LLVM::ConstantOp>(wloc, b.getI32Type(), static_cast<int32_t>(index));
             b.create<LLVM::StoreOp>(wloc, site, tag);
         }
-        auto write = dyn_cast<AwaitWriteOp>(wait);
-        auto read = dyn_cast<AwaitReadOp>(wait);
+        auto write = dyn_cast<SuspendWriteOp>(wait);
+        auto read = dyn_cast<SuspendReadOp>(wait);
         auto connection = write ? write.getConnection() : read.getConnection();
         auto until = write ? write.getDeadline() : read.getDeadline();
         auto instant = record(b, {b.getI64Type()});

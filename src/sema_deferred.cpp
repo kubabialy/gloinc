@@ -52,9 +52,9 @@ std::shared_ptr<Type> Sema::check_schedule(const CallExpression *call) {
         std::make_shared<ThreadHandleType>(result ? result->value : returned, true));
 }
 
-std::shared_ptr<Type> Sema::check_await_io(const AwaitExpression *expression) {
+std::shared_ptr<Type> Sema::check_suspend_io(const SuspendExpression *expression) {
     if (!current_function || !current_function->is_deferred) {
-        log_error("await requires a deferred function");
+        log_error("suspend requires a deferred function");
         return nullptr;
     }
     auto *call = dynamic_cast<const CallExpression *>(expression->expr.get());
@@ -67,7 +67,7 @@ std::shared_ptr<Type> Sema::check_await_io(const AwaitExpression *expression) {
         current_scope->resolve(base->value) || !imports.contains(base->value) ||
         imports.at(base->value)->standard_name != "net" ||
         call->arguments.size() != (writing ? 3u : 2u)) {
-        log_error("await expects net.read(connection, deadline) or net.write(connection, bytes, "
+        log_error("suspend expects net.read(connection, deadline) or net.write(connection, bytes, "
                   "deadline)");
         return nullptr;
     }
@@ -79,7 +79,7 @@ std::shared_ptr<Type> Sema::check_await_io(const AwaitExpression *expression) {
         auto expected = std::make_shared<SliceType>(get_builtin_type("u8"), true);
         auto bytes = check_typed_expression(call->arguments[1].get(), expected);
         if (!bytes || !bytes->equals(*expected)) {
-            log_error("await net.write expects a [const u8] byte slice");
+            log_error("suspend net.write expects a [const u8] byte slice");
             return nullptr;
         }
     }
@@ -87,10 +87,11 @@ std::shared_ptr<Type> Sema::check_await_io(const AwaitExpression *expression) {
     if (!connection || !until || !key || !deadline || !payload || !connection->equals(*key) ||
         !until->equals(*deadline)) {
         log_error(writing
-                      ? "await net.write expects net.ConnectionKey, [const u8] and time.Deadline"
-                      : "await net.read expects net.ConnectionKey and time.Deadline");
+                      ? "suspend net.write expects net.ConnectionKey, [const u8] and time.Deadline"
+                      : "suspend net.read expects net.ConnectionKey and time.Deadline");
         return nullptr;
     }
-    recording->io_awaits.emplace(expression, writing ? AwaitKind::Write : AwaitKind::Read);
+    recording->suspensions.emplace(expression,
+                                   writing ? SuspensionKind::Write : SuspensionKind::Read);
     return std::make_shared<ResultType>(payload);
 }

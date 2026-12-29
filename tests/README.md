@@ -8,14 +8,14 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1319 tests on Linux** and **1320 on Apple Silicon macOS**.
+CTest discovers **1322 tests on Linux** and **1323 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
 | LexerTest | 34 |
-| DiagnosticsTest | 20 |
+| DiagnosticsTest | 21 |
 | CheckedProgramTest | 13 |
-| ParserTest | 53 |
+| ParserTest | 54 |
 | ScopeTest | 11 |
 | VariablesTest | 17 |
 | NumericTest | 12 |
@@ -82,7 +82,7 @@ CTest discovers **1319 tests on Linux** and **1320 on Apple Silicon macOS**.
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
 | ExecutorRuntimeTest | 9 |
-| DeferredExecutionTest | 5 |
+| DeferredExecutionTest | 6 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
 | EnumTest | 3 |
@@ -873,29 +873,34 @@ establish parsing, type support, numeric conversion, or string execution.
 
 ## Parser contract checks
 
-All 53 parser tests pass. The contract cases cover complete canonical programs,
+All 54 parser tests pass. The contract cases cover complete canonical programs,
 identifier conditions, precedence/associativity, newline trivia at every token
 boundary, strict lists, mandatory annotations, modifier order, declaration scopes,
 statement-only assignment, required loop separators, malformed/truncated input,
 source spans, excessive nesting, and deferred syntax composition.
 
 `ParseMode::Core` is the default used by `compile_source`. Stage-isolated tests
-of later features explicitly select `ParseMode::SyntaxOnly`; this does not grant
-those features language support. Both modes reject obsolete modifiers, untyped
-receivers, malformed lists, and legacy `spawn`/`await`. The method fixture now
-uses `def pub greet(self: *Person)`, and the generic pair fixture includes its
-missing field comma. Existing feature assertions remain intact. The standalone
-`unless` fixture now uses the statement API and checks its condition/body and EOF.
+explicitly select `ParseMode::SyntaxOnly` for fragments and legacy forms.
+Only core mode accepts `spawn` and `suspend` expressions. A precedence test
+verifies that `suspend` binds to the qualified call before an infix operator.
+Both modes reject obsolete modifiers, untyped receivers and malformed lists.
+The method fixture uses `def pub greet(self: *Person)`, and the generic pair
+fixture includes its field separator. The standalone `unless` fixture uses
+the statement API and checks its condition, body and EOF.
 [The parser contract](../docs/parser.md) documents consumption and failure rules.
 
 ## Source diagnostics and pipeline checks
 
-The 20 diagnostic regressions cover owned token/AST source spans, CRLF locations,
+The 21 diagnostic regressions cover owned token/AST source spans, CRLF locations,
 malformed/unterminated input, partial-AST rejection, semantic failure propagation,
 non-boolean conditions, unsupported nodes, codegen failure/module disposal,
 void-call value checking, explicit rendering, generated MLIR locations, reserved
 syntax rejection, encoding errors in trailing comments, type/literal separation,
-core rejection of deferred syntax, and rejection of runtime calls in constant initializers.
+the `await` migration hint and its source span on both reads and writes,
+and rejection of runtime calls in constant initializers.
+`DeferredExecutionTest.SuspendRequiresDeferredIO` checks that a deferred echo produces
+one `gloin.suspend_read` and one `gloin.suspend_write`. It also verifies that
+the compiler rejects suspension on an ordinary value.
 [The diagnostic API](../docs/diagnostics.md) documents the stage contracts.
 E2E tests use `compile_source` so a failed stage cannot reach external execution.
 The sixth E2E case executes a multiline call inside `if enabled` and returns 42.

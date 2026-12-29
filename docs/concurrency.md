@@ -24,8 +24,8 @@ operation at a time.
 | `defer cleanup(x)` | Capture arguments now. Run cleanup in reverse registration order at normal function exit. | Cleanup finishes on the exiting thread. |
 | `spawn f(x)` | Copy arguments once in source order, reserve a worker slot and start one OS thread. The worker can finish before launch returns. | The caller consumes its worker handle at join. |
 | `schedule(exec, f(x))` | Copy arguments into an executor-owned frame and enqueue it. The body first runs when the owner drives the executor. | The driver consumes its task handle after driving the executor to completion. |
-| `await net.read(connection, deadline)` | Inside a deferred body, attempt a nonblocking read. On would-block, retain the continuation and register for readiness. | Resume the same frame on the same executor thread with one checked outcome. |
-| `await net.write(connection, bytes, deadline)` | Copy up to 256 bytes into the task frame and attempt a nonblocking send. Suspend on backpressure. | Resume with `result<net.WriteOutcome>` after one successful send, an empty write or a failure. |
+| `suspend net.read(connection, deadline)` | Inside a deferred body, attempt a nonblocking read. On would-block, retain the continuation and register for readiness. | Resume the same frame on the same executor thread with one checked outcome. |
+| `suspend net.write(connection, bytes, deadline)` | Copy up to 256 bytes into the task frame and attempt a nonblocking send. Suspend on backpressure. | Resume with `result<net.WriteOutcome>` after one successful send, an empty write or a failure. |
 
 Use `def spawnable` for worker entry points and `def deferred` for cooperative
 entry points. A spawnable function may also be called synchronously. A deferred
@@ -36,6 +36,11 @@ with a resolved signature. Gloin checks the executor identity and follows each
 handle to its consuming collection. `schedule` is contextual, so an existing
 function named `schedule` keeps its meaning. Worker collection uses
 `worker.join()` and deferred collection uses `exec.drive_and_join(task)`.
+
+To migrate deferred I/O, replace the `await` prefix with `suspend` on reads and
+writes. Keep `schedule(exec, f(x))` and `exec.drive_and_join(task)` unchanged.
+Use `suspend` only for these two I/O operations. It yields control to the
+executor until the operation has an outcome.
 
 ## The spawnable guarantee
 
@@ -292,7 +297,7 @@ slot on the supported 64-bit targets. The separate frame-byte budget covers
 the aligned argument, spill and completion storage. Admission briefly needs a
 second copy of the admitted frame while transferring it to the executor.
 
-Each `await net.read(key, deadline)` requests one read. A task may read another
+Each `suspend net.read(key, deadline)` requests one read. A task may read another
 connection next, revisit a read in a loop, or skip a read in a branch. Even an
 immediate reply queues the continuation at the FIFO tail so other ready tasks
 get a turn. Each read gets a fresh chunk. Reuse an absolute deadline to share
@@ -300,10 +305,10 @@ one time budget across several reads.
 
 ```gloin
 def deferred combined_size(a: net.ConnectionKey, b: net.ConnectionKey, until: time.Deadline) -> result<u64> {
-    def first: result<net.ReadChunk> = await net.read(a, until);
+    def first: result<net.ReadChunk> = suspend net.read(a, until);
     if first.erroneous { return first.error; }
 
-    def second: result<net.ReadChunk> = await net.read(b, until);
+    def second: result<net.ReadChunk> = suspend net.read(b, until);
     if second.erroneous { return second.error; }
 
     return first.value.count + second.value.count;
@@ -315,19 +320,20 @@ read. On these targets that result takes 296 bytes. Keeping only an extracted
 `net.ReadChunk` takes 264 bytes. Saving only a byte count needs a `u64`.
 The executor charges the full aligned frame on admission, including storage
 for values live across any suspension. A value live across multiple operations
-occupies one field. With two or more await sites the frame also stores a
-32-bit resume index. A loop with a single site needs no index.
+occupies one field. With two or more suspension points the frame also stores
+a 32-bit resume index. A loop with a single site needs no index.
 
 Immutable transfer-safe arguments live in the captured argument record.
 Live native scalars and private, transfer-safe locals, including mutable
 counters, follow the same checks in straight-line code, branches and loops.
-Escaping local addresses and borrowed values live across an await are rejected.
+The compiler rejects escaping local addresses and borrowed values that stay
+live across a suspension point.
 The driver checks admission and transfers each successful handle exactly once.
 `drive_and_join` consumes it on the scheduling executor.
 
 ### Writing from a deferred function
 
-Inside `def deferred`, use `await net.write(key, bytes, deadline)`. The operands,
+Inside `def deferred`, use `suspend net.write(key, bytes, deadline)`. The operands,
 in order, are a `net.ConnectionKey`, a `[const u8]` slice and an absolute
 `time.Deadline`. A mutable byte slice can supply the read-only view. Use
 `data[..]` for a whole array. The compiler checks the standard `@net` module
@@ -342,15 +348,15 @@ On success `would_block` is false. An empty write returns zero. A nonempty
 write returns a positive count that can be shorter than the requested range.
 
 This example sends a fixed record with a single time budget. Each iteration
-creates a fresh slice of the unsent suffix. A slice held across an await
-would fail the lifetime check.
+creates a fresh slice of the unsent suffix. Holding the slice across a suspension
+point would fail the lifetime check.
 
 ```gloin
 def deferred send_frame(key: net.ConnectionKey, data: [u8; 512], until: time.Deadline) -> result<u64> {
     def mut offset: u64 = 0;
 
     while offset < 512 {
-        def sent: result<net.WriteOutcome> = await net.write(key, data[offset..], until);
+        def sent: result<net.WriteOutcome> = suspend net.write(key, data[offset..], until);
         if sent.erroneous { return sent.error; }
 
         offset = offset + sent.value.count;
@@ -434,7 +440,7 @@ release protocol. The fixed value bounds both retention and copying.
 ```gloin
 // The connection key and deadline belong to this executor's domain.
 def deferred first_byte(c: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
-    def read: result<net.ReadChunk> = await net.read(c, deadline);
+    def read: result<net.ReadChunk> = suspend net.read(c, deadline);
     if read.erroneous { return read.error; }
     if read.value.count == 0 { return error("EOF before first byte"); }
     return read.value.bytes[0];
@@ -464,7 +470,7 @@ deadline. A computation that never yields can occupy the executor indefinitely.
 | State or event | Owner action and completion |
 | --- | --- |
 | Queued → running | Owner dispatches once. Ordinary task return records a terminal outcome. |
-| Running → pending | Register the frame, socket generation and operation generation before polling. A registration-capacity failure is delivered at the await. |
+| Running → pending | Register the frame, socket generation and operation generation before polling. A registration-capacity failure is delivered at the suspension point. |
 | Pending → ready | Validate both generations before queuing one continuation. Ignore stale and duplicate notifications. |
 | Competing events | Serialize on the owner thread. At each attempt, process accepted cancellation, socket close and observed expiry, in that order, before retrying I/O. A published terminal outcome wins over all later events. |
 | Cancel or close | Owner cancellation invalidates the pending operation and resumes cleanup with a cancellation outcome. Closing the socket invalidates its key and wakes pending reads and writes with `status.CLOSED`. No asynchronous interruption of running code. |
@@ -473,10 +479,10 @@ deadline. A computation that never yields can occupy the executor indefinitely.
 
 Only copied transfer-safe values and executor-owned operation state may be live
 across suspension. A reference, raw pointer, slice, arena owner, captured defer
-argument or transitive alias into caller storage live at an await is a checked
-rejection. For example, an arena reset while A is pending cannot invalidate the
-read buffer because the frame owns that buffer. A caller-provided arena slice
-in the same example must fail checking.
+argument or transitive alias into caller storage cannot remain live across
+a suspension point. For example, resetting an arena while A is pending cannot
+invalidate its read buffer because the frame owns that buffer. A caller-provided
+arena slice in the same example must fail checking.
 
 ## Cost and acceptance
 

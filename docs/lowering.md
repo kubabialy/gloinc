@@ -33,8 +33,8 @@ compiler emits these checked Gloin operations:
 | `gloin.from_layout`, `gloin.to_layout` | Explicit boundary between a checked source value and its storage layout | Removed after checked signatures and storage results become layout types |
 | `gloin.abi_call` | Explicit checked call to a declared runtime ABI function with exact layout arguments and result | LLVM call after callee and signature verification |
 | `gloin.schedule` | Checked deferred callee, copied arguments and executor identity | Enqueue the generated step with its argument, spill and completion sizes |
-| `gloin.await_read` | One bounded read of a connection key with an absolute deadline | Keep live values in the task frame, record the resume site for multi-site functions, then resume with one owned `result<net.ReadChunk>` |
-| `gloin.await_write` | One send from a checked byte slice with an absolute deadline | Copy up to 256 bytes into the frame before yielding. The driver retries on backpressure. Map its count or error to `result<net.WriteOutcome>` on resumption. |
+| `gloin.suspend_read` | One bounded read of a connection key with an absolute deadline | Keep live values in the task frame, record the resume site for multi-site functions, then resume with one owned `result<net.ReadChunk>` |
+| `gloin.suspend_write` | One send from a checked byte slice with an absolute deadline | Copy up to 256 bytes into the frame before yielding. The driver retries on backpressure. Map its count or error to `result<net.WriteOutcome>` on resumption. |
 | `gloin.collect` | Consume the handle on its scheduling executor and return one `result<T>` | Drive the executor until the completion can be copied out and its slot released |
 | `gloin.constant` | Exact checked scalar literal or folded constant value | `arith.constant` |
 | `gloin.exact_int_widen` | Exact widening of a supported integer with explicit source signedness | Sign or zero extension to the verified wider type |

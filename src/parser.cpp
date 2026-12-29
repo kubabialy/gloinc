@@ -266,17 +266,17 @@ std::unique_ptr<Expression> GloinParser::parse_prefix_impl() {
         return std::make_unique<SpawnExpression>(op, parse_expression(70));
     }
     case GLOIN_TOKEN_SPAWN:
-        if (mode == ParseMode::Core) {
-            advance_token();
-            return std::make_unique<SpawnExpression>(GLOIN_TOKEN_SPAWN, parse_expression(70));
-        }
-        [[fallthrough]];
-    case GLOIN_TOKEN_AWAIT:
-        if (mode == ParseMode::Core && current_token.type == GLOIN_TOKEN_AWAIT) {
-            advance_token();
-            return std::make_unique<AwaitExpression>(parse_expression(70));
-        }
-        fail("Reserved legacy syntax is not supported: " + std::string(current_token.literal));
+    case GLOIN_TOKEN_SUSPEND: {
+        if (mode != ParseMode::Core)
+            fail(std::string(current_token.literal) + " expressions require core parsing mode");
+        const auto op = current_token.type;
+        advance_token();
+        if (op == GLOIN_TOKEN_SPAWN)
+            return std::make_unique<SpawnExpression>(op, parse_expression(70));
+        return std::make_unique<SuspendExpression>(parse_expression(70));
+    }
+    case GLOIN_TOKEN_LEGACY_AWAIT:
+        fail("Use 'suspend' instead of 'await' for deferred I/O");
     case GLOIN_TOKEN_CHAR:
         fail("Character literals are not supported in the core language");
     case GLOIN_TOKEN_AMPERSAND:

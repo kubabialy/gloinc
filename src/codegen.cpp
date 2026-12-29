@@ -110,10 +110,6 @@ void CodeGen::create_runtime_functions() {
     auto spawnType =
         mlir::LLVM::LLVMFunctionType::get(taskPtrType, {threadFuncPtrType, ptrType}, false);
     builder.create<mlir::LLVM::LLVMFuncOp>(builder.getUnknownLoc(), "gloin_spawn_task", spawnType);
-
-    // void* gloin_await_task(Task* task)
-    auto awaitType = mlir::LLVM::LLVMFunctionType::get(ptrType, {taskPtrType}, false);
-    builder.create<mlir::LLVM::LLVMFuncOp>(builder.getUnknownLoc(), "gloin_await_task", awaitType);
 }
 
 void CodeGen::dump() { theModule.dump(); }
@@ -1369,46 +1365,23 @@ mlir::Value CodeGen::gen_expression_impl(const Expression *expr) {
 
             return callOp.getResult();
         }
-    } else if (auto *awaitExpr = dynamic_cast<const AwaitExpression *>(expr)) {
-        if (checked_data) {
-            auto kind = checked_data->io_awaits.find(awaitExpr);
-            if (kind == checked_data->io_awaits.end())
-                fail("missing checked await");
-            const auto &call = static_cast<const CallExpression &>(*awaitExpr->expr);
-            auto reply = source_type(checked_data->types.at(expr));
-            auto connection = gen_expression(call.arguments[0].get());
-            if (kind->second == AwaitKind::Write) {
-                auto bytes = gen_expression(call.arguments[1].get());
-                auto deadline = gen_expression(call.arguments[2].get());
-                return builder.create<gloin::AwaitWriteOp>(location(), reply, connection, bytes,
-                                                           deadline);
-            }
-            auto deadline = gen_expression(call.arguments[1].get());
-            return builder.create<gloin::AwaitReadOp>(location(), reply, connection, deadline);
+    } else if (auto *suspension = dynamic_cast<const SuspendExpression *>(expr)) {
+        if (!checked_data)
+            fail("suspend requires checked deferred I/O");
+        auto kind = checked_data->suspensions.find(suspension);
+        if (kind == checked_data->suspensions.end())
+            fail("missing checked suspension");
+        const auto &call = static_cast<const CallExpression &>(*suspension->expr);
+        auto reply = source_type(checked_data->types.at(expr));
+        auto connection = gen_expression(call.arguments[0].get());
+        if (kind->second == SuspensionKind::Write) {
+            auto bytes = gen_expression(call.arguments[1].get());
+            auto deadline = gen_expression(call.arguments[2].get());
+            return builder.create<gloin::SuspendWriteOp>(location(), reply, connection, bytes,
+                                                         deadline);
         }
-        auto handle = gen_layout_expression(awaitExpr->expr.get());
-        if (!handle)
-            fail("Unsupported expression or unresolved value in code generation");
-
-        auto awaitFunc = theModule.lookupSymbol<mlir::LLVM::LLVMFuncOp>("gloin_await_task");
-        auto callOp =
-            builder.create<mlir::LLVM::CallOp>(location(), awaitFunc, mlir::ValueRange{handle});
-
-        auto resPtr = callOp.getResult();
-
-        // Result is void*. Cast back to expected type.
-        // We assume the result is an integer (pointer-sized or smaller) for now.
-        // If it's a pointer, we can just bitcast.
-        // If it's an integer, we cast ptr -> int -> trunc.
-
-        auto intType = builder.getI64Type(); // void* is 64-bit usually
-        auto ptrToInt = builder.create<mlir::LLVM::PtrToIntOp>(location(), intType, resPtr);
-
-        // Truncate to i32 if needed (assuming i32 return for test case)
-        auto i32Type = builder.getI32Type();
-        auto trunc = builder.create<mlir::LLVM::TruncOp>(location(), i32Type, ptrToInt);
-
-        return trunc;
+        auto deadline = gen_expression(call.arguments[1].get());
+        return builder.create<gloin::SuspendReadOp>(location(), reply, connection, deadline);
     }
     fail("Unsupported expression or unresolved value in code generation");
 }

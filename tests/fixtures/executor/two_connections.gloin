@@ -6,7 +6,7 @@ import "@time";
 import "./writes";
 
 def deferred first_byte(key: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
-    def read: result<net.ReadChunk> = await net.read(key, deadline);
+    def read: result<net.ReadChunk> = suspend net.read(key, deadline);
     if read.erroneous { return read.error; }
     if read.value.count == 0 { return error("unexpected EOF"); }
 
@@ -124,7 +124,7 @@ def deferred read_pair(key: net.ConnectionKey, deadline: time.Deadline, base: u3
     def mut value: u32 = 0;
 
     while count < 2 {
-        def chunk: result<net.ReadChunk> = await net.read(key, deadline);
+        def chunk: result<net.ReadChunk> = suspend net.read(key, deadline);
         if chunk.erroneous { return chunk.error; }
         if chunk.value.count != 1 { return error("expected fragmented input"); }
 
@@ -159,13 +159,13 @@ def fragmented(exec: &const task.Executor, key: net.ConnectionKey, peer: &net.So
 def deferred read_both(a: net.ConnectionKey, b: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
     def mut remaining: u64 = 2;
 
-    def first: result<net.ReadChunk> = await net.read(a, deadline);
+    def first: result<net.ReadChunk> = suspend net.read(a, deadline);
     if first.erroneous { return first.error; }
     if first.value.count != 1 { return error("expected a byte on A"); }
 
     remaining = remaining - first.value.count;
 
-    def second: result<net.ReadChunk> = await net.read(b, deadline);
+    def second: result<net.ReadChunk> = suspend net.read(b, deadline);
     if second.erroneous { return second.error; }
     if second.value.count != remaining { return error("expected a byte on B"); }
 
@@ -202,20 +202,20 @@ def deferred routed(key: net.ConnectionKey, deadline: time.Deadline, expired: ti
     def mut total: u64 = 0;
 
     if prefix {
-        def early: result<net.ReadChunk> = await net.read(key, expired);
+        def early: result<net.ReadChunk> = suspend net.read(key, expired);
         if !early.erroneous { return error("expired read consumed a byte"); }
         if early.error.code != status.TIMED_OUT { return early.error; }
 
         total = 10;
     }
 
-    def read: result<net.ReadChunk> = await net.read(key, deadline);
+    def read: result<net.ReadChunk> = suspend net.read(key, deadline);
     if read.erroneous { return read.error; }
 
     def saved: net.ReadChunk = read.value;
 
     for def mut i: u64 = 0; i < 2; i = i + 1 {
-        def late: result<net.ReadChunk> = await net.read(key, expired);
+        def late: result<net.ReadChunk> = suspend net.read(key, expired);
         if !late.erroneous { return error("expected timeout"); }
         if late.error.code != status.TIMED_OUT { return late.error; }
 

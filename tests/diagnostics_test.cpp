@@ -215,10 +215,27 @@ TEST(DiagnosticsTest, GeneratedExpressionUsesItsOwnSourceLocation) {
     EXPECT_EQ(loc.getColumn(), 12u);
 }
 
+TEST(DiagnosticsTest, RetiredAwaitReportsSuspendAtTheOldKeyword) {
+    mlir::MLIRContext context;
+    for (const std::string operation :
+         {"net.read(key, deadline)", "net.write(key, data[..], deadline)"}) {
+        SCOPED_TRACE(operation);
+        const std::string source = "def deferred work() -> void { await " + operation + "; }";
+        auto result = compile_source(source, "legacy.gloin", context);
+        EXPECT_EQ(result.failed_stage, DiagnosticStage::Parsing);
+        EXPECT_FALSE(result.module);
+        ASSERT_FALSE(result.diagnostics->all().empty());
+        const auto &error = result.diagnostics->all().front();
+        EXPECT_NE(error.message.find("Use 'suspend' instead of 'await'"), std::string::npos);
+        EXPECT_EQ(error.span.begin, source.find("await"));
+        EXPECT_EQ(error.span.end, source.find("await") + 5);
+    }
+}
+
 TEST(DiagnosticsTest, ReservedLegacyTokensDoNotActivateParserExtensions) {
     mlir::MLIRContext context;
     auto misplaced =
-        compile_source("def main() -> i32 { return await work(); }", "await.gloin", context);
+        compile_source("def main() -> i32 { return suspend work(); }", "suspend.gloin", context);
     EXPECT_EQ(misplaced.failed_stage, DiagnosticStage::Semantic);
     EXPECT_FALSE(misplaced.module);
     for (std::string expression : {"fn", "match", "'a'", "string"}) {
@@ -230,7 +247,7 @@ TEST(DiagnosticsTest, ReservedLegacyTokensDoNotActivateParserExtensions) {
     }
     for (std::string text :
          {"def main() -> i32 { return 0..10; }", "def main() -> i32 { return 0=>10; }",
-          "def in: i32 = 0;", "def _: i32 = 0;"}) {
+          "def in: i32 = 0;", "def suspend: i32 = 0;", "def _: i32 = 0;"}) {
         auto result = compile_source(text, "reserved.gloin", context);
         EXPECT_FALSE(result.success()) << text;
         EXPECT_EQ(result.failed_stage, DiagnosticStage::Parsing) << text;

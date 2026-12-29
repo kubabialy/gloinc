@@ -1,4 +1,5 @@
 #include "compiler.h"
+#include "dialect/GloinDialect.h"
 #include "jit_runner.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "native_output.h"
@@ -84,6 +85,39 @@ TEST_F(DeferredExecutionTest, GloinDrivesReaderAndMarkerOnOneThread) {
 }
 } // namespace
 
+TEST_F(DeferredExecutionTest, SuspendRequiresDeferredIO) {
+    mlir::MLIRContext context;
+    auto echo = compile_source(R"(
+        import "@net";
+        import "@time";
+        def deferred echo(k: net.ConnectionKey, d: time.Deadline) -> result<u64> {
+            def read: result<net.ReadChunk> = suspend net.read(k, d);
+            if read.erroneous { return read.error; }
+            def chunk: net.ReadChunk = read.value;
+            def sent: result<net.WriteOutcome> = suspend net.write(k, chunk.bytes[..chunk.count], d);
+            if sent.erroneous { return sent.error; }
+            return sent.value.count;
+        }
+    )",
+                               "echo.gloin", context);
+    std::ostringstream errors;
+    echo.diagnostics->render(errors);
+    ASSERT_TRUE(echo.success()) << errors.str();
+    int reads = 0, writes = 0;
+    echo.module->walk([&](gloin::SuspendReadOp) { ++reads; });
+    echo.module->walk([&](gloin::SuspendWriteOp) { ++writes; });
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(writes, 1);
+
+    auto invalid = compile_source("def deferred bad(value: i32) -> i32 { return suspend value; }",
+                                  "value.gloin", context);
+    EXPECT_EQ(invalid.failed_stage, DiagnosticStage::Semantic);
+    EXPECT_FALSE(invalid.module);
+    ASSERT_FALSE(invalid.diagnostics->all().empty());
+    EXPECT_NE(invalid.diagnostics->all().front().message.find("suspend expects net.read"),
+              std::string::npos);
+}
+
 TEST_F(DeferredExecutionTest, PrivateCounterCanCrossAnEntryOrGuardedRead) {
     for (const char *guard : {"", "if count == 0 { return 0; }"}) {
         SCOPED_TRACE(guard);
@@ -93,7 +127,7 @@ TEST_F(DeferredExecutionTest, PrivateCounterCanCrossAnEntryOrGuardedRead) {
         )";
         source += guard;
         source += R"(
-                def chunk: result<net.ReadChunk> = await net.read(k, d);
+                def chunk: result<net.ReadChunk> = suspend net.read(k, d);
                 if chunk.erroneous { return chunk.error; }
                 count = count + chunk.value.count;
                 return count;
@@ -125,36 +159,36 @@ TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
     reject(R"(def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u32> {
         def mut local: u32 = 4;
         def p: &const u32 = &local;
-        def r: result<net.ReadChunk> = await net.read(k,d);
+        def r: result<net.ReadChunk> = suspend net.read(k,d);
         if r.erroneous { return r.error; }
         return use(p);
     })",
-           "live across await");
+           "live across suspension");
     // A borrow created after a successful read must not cross the next suspension.
     reject(R"(def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u32> {
-        def a: result<net.ReadChunk> = await net.read(k,d);
+        def a: result<net.ReadChunk> = suspend net.read(k,d);
         if a.erroneous { return a.error; }
         def mut local: u32 = 4;
         def p: &const u32 = &local;
-        def b: result<net.ReadChunk> = await net.read(k,d);
+        def b: result<net.ReadChunk> = suspend net.read(k,d);
         if b.erroneous { return b.error; } return use(p);
     })",
-           "live across await");
+           "live across suspension");
     reject(R"(def deferred bad(k: net.ConnectionKey, d: u64) -> result<net.ReadChunk> {
-        return await net.read(k,d);
+        return suspend net.read(k,d);
     })",
            "time.Deadline");
     reject(R"(def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u32> {
         def mut local: u32 = 4;
         def p: &const u32 = &local;
         while local > 0 {
-            def r: result<net.ReadChunk> = await net.read(k,d);
+            def r: result<net.ReadChunk> = suspend net.read(k,d);
             if r.erroneous { return r.error; }
             local = use(p) - 1;
         }
         return local;
     })",
-           "live across await");
+           "live across suspension");
     const std::string driver =
         R"(def drive(a: &const task.Executor, b: &const task.Executor) -> u32 {
         def r: result<task.Deferred<u32>> = schedule(a, work());
@@ -197,35 +231,35 @@ TEST_F(DeferredExecutionTest, RejectsInvalidWriteFormsAndLiveSlices) {
         EXPECT_NE(errors.str().find(message), std::string::npos) << errors.str();
     };
     const std::string checked = R"(
-        def sent: result<net.WriteOutcome> = await net.write(k, bytes[..], d);
+        def sent: result<net.WriteOutcome> = suspend net.write(k, bytes[..], d);
         if sent.erroneous { return sent.error; }
         return sent.value.count;
     )";
-    reject(checked, "await requires a deferred function", false);
-    reject("def r: result<net.WriteOutcome> = await net.write(k, d); return 0;",
+    reject(checked, "suspend requires a deferred function", false);
+    reject("def r: result<net.WriteOutcome> = suspend net.write(k, d); return 0;",
            "net.write(connection, bytes, deadline)");
-    reject("def r: result<net.WriteOutcome> = await k.write(bytes[..], d); return 0;",
+    reject("def r: result<net.WriteOutcome> = suspend k.write(bytes[..], d); return 0;",
            "net.write(connection, bytes, deadline)");
-    reject("def r: result<net.WriteOutcome> = await net.write(k, d, bytes[..]); return 0;",
+    reject("def r: result<net.WriteOutcome> = suspend net.write(k, d, bytes[..]); return 0;",
            "[const u8]");
-    reject("def r: result<net.WriteOutcome> = await net.write(k, bytes, d); return 0;",
+    reject("def r: result<net.WriteOutcome> = suspend net.write(k, bytes, d); return 0;",
            "[const u8]");
     reject(R"(def signed: [i8; 1] = {1};
-        def r: result<net.WriteOutcome> = await net.write(k, signed[..], d); return 0;)",
+        def r: result<net.WriteOutcome> = suspend net.write(k, signed[..], d); return 0;)",
            "[const u8]");
-    reject("def r: result<net.WriteOutcome> = await net.write(d, bytes[..], d); return 0;",
+    reject("def r: result<net.WriteOutcome> = suspend net.write(d, bytes[..], d); return 0;",
            "net.ConnectionKey");
-    reject("def r: result<net.WriteOutcome> = await net.write(k, bytes[..], k); return 0;",
+    reject("def r: result<net.WriteOutcome> = suspend net.write(k, bytes[..], k); return 0;",
            "time.Deadline");
-    reject("def r: result<net.WriteOutcome> = await net.write(k, bytes[..], d); return 0;",
+    reject("def r: result<net.WriteOutcome> = suspend net.write(k, bytes[..], d); return 0;",
            "must be checked");
     reject(R"(def view: [const u8] = bytes[..];
-        def first: result<net.WriteOutcome> = await net.write(k, view, d);
+        def first: result<net.WriteOutcome> = suspend net.write(k, view, d);
         if first.erroneous { return first.error; }
-        def next: result<net.WriteOutcome> = await net.write(k, view, d);
+        def next: result<net.WriteOutcome> = suspend net.write(k, view, d);
         if next.erroneous { return next.error; }
         return next.value.count;)",
-           "live across await");
+           "live across suspension");
 }
 
 TEST_F(DeferredExecutionTest, GloinOwnsTwoConnectionsAndCollectsReadyReaderFirst) {

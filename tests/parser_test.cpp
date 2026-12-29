@@ -41,6 +41,21 @@ TEST(ParserTest, PrefixExpressionBang) {
     EXPECT_EQ(expr->to_string(), "(!true)");
 }
 
+TEST(ParserTest, SuspendBindsTheQualifiedCallBeforeInfixOperators) {
+    const std::string prefix = "suspend net.read(key, deadline)";
+    GloinParser parser(Lexer(prefix + " + 1"));
+    auto expr = parser.parse_expression(0);
+    ASSERT_TRUE(parser.at_end());
+    auto *sum = dynamic_cast<InfixExpression *>(expr.get());
+    ASSERT_NE(sum, nullptr);
+    auto *suspension = dynamic_cast<SuspendExpression *>(sum->left.get());
+    ASSERT_NE(suspension, nullptr);
+    EXPECT_NE(dynamic_cast<CallExpression *>(suspension->expr.get()), nullptr);
+    EXPECT_EQ(suspension->span.begin, 0u);
+    EXPECT_EQ(suspension->span.end, prefix.size());
+    EXPECT_EQ(suspension->to_string(), "suspend (net.read)(key, deadline)");
+}
+
 TEST(ParserTest, InfixExpression) {
     Lexer l("1 + 2");
     GloinParser p(l);
@@ -431,7 +446,7 @@ TEST(ParserTest, RejectsUnsupportedCoreSyntax) {
                                      "def packed struct(u32) X {}", "def deferred f() -> void;"})
         rejected(source);
     for (const std::string expression :
-         {"await", "run f()", "[1, 2]", "+a", "~a", "a & b", "a | b", "a ^ b", "a << b", "a >> b",
+         {"suspend", "run f()", "[1, 2]", "+a", "~a", "a & b", "a | b", "a ^ b", "a << b", "a >> b",
           "a += 1", "a ? b", "0..3", "a => b"})
         rejected("def main() -> void { " + expression + "; }");
     for (const std::string statement :

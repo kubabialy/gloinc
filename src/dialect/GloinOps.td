@@ -730,12 +730,12 @@ def CollectOp : Gloin_Op<"collect"> {
     let results = (outs GloinResult:$result);
     let hasVerifier = 1;
 }
-def AwaitReadOp : Gloin_Op<"await_read"> {
+def SuspendReadOp : Gloin_Op<"suspend_read"> {
     let arguments = (ins GloinStruct:$connection, GloinStruct:$deadline);
     let results = (outs GloinResult:$reply);
     let hasVerifier = 1;
 }
-def AwaitWriteOp : Gloin_Op<"await_write"> {
+def SuspendWriteOp : Gloin_Op<"suspend_write"> {
     let summary = "Copy a bounded byte prefix and suspend until a stream write makes progress";
     let arguments = (ins GloinStruct:$connection, GloinSlice:$bytes, GloinStruct:$deadline);
     let results = (outs GloinResult:$reply);
@@ -790,13 +790,6 @@ def AsyncCallOp : Gloin_Op<"async_call", [CallOpInterface]> {
             return nullptr;
         }
     }];
-}
-
-// Await/Join for Deferred (distinct from thread join)
-def AwaitOp : Gloin_Op<"await", []> {
-    let summary = "Join a deferred handle";
-    let arguments = (ins GloinDeferred:$handle);
-    let results = (outs GloinResult:$result);
 }
 
 // Struct Definition Op (to capture layout)

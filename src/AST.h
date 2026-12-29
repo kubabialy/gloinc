@@ -456,14 +456,12 @@ struct SpawnExpression : public Expression {
     }
 };
 
-struct AwaitExpression : public Expression {
-    std::unique_ptr<Expression> expr; 
-    
-    explicit AwaitExpression(std::unique_ptr<Expression> expr) : expr(std::move(expr)) {}
-    
-    std::string to_string() const override {
-        return "await " + expr->to_string();
-    }
+struct SuspendExpression : public Expression {
+    std::unique_ptr<Expression> expr;
+
+    explicit SuspendExpression(std::unique_ptr<Expression> expr) : expr(std::move(expr)) {}
+
+    std::string to_string() const override { return "suspend " + expr->to_string(); }
 };
 
 struct Parameter {

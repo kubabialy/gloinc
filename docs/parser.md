@@ -3,8 +3,8 @@
 `GloinParser` defaults to `ParseMode::Core`. `compile_source` uses this mode and
 requires a successful complete parse before invoking Sema. A source file may
 contain functions, generic function templates, constants, imports, ordinary
-structs, and generic struct templates. Runtime globals, nested functions, executable
-file-scope statements, and deferred syntax receive parsing diagnostics.
+structs, and generic struct templates. Runtime globals, nested functions and
+executable file-scope statements receive parsing diagnostics.
 Sema's checked-program path resolves core type identities and rejects unsupported
 scalar types under SPEC-010; SPEC-013 checks contextual numeric literals and
 rejects unsupported conversions.
@@ -78,18 +78,26 @@ u64 and extreme decimal exponents, can parse successfully; Sema selects the
 language type and rejects out-of-range values before codegen. SPEC-013 defines
 full-consumption conversion, contextual types, and signed-literal rules.
 
-## Deferred syntax tests
+## Worker and deferred expressions
 
-`ParseMode::SyntaxOnly` explicitly permits the existing deferred grammar and
-statement-fragment lists for stage-isolated tests. It is not a supported compiler
-language mode and is not exposed by `compile_source`. It lets packed-struct,
-legacy array-literal, and concurrency tests inspect their stages while core
-compilation rejects those constructs. Generic struct templates, their methods,
-applications, and fixed arrays using `[T; N]` and `{...}` parse in core mode.
-Core also accepts `def spawnable` and `spawn f(args)`. The checked compiler
-verifies the callee and named handle ownership. [SPEC-040](concurrency.md)
-Legacy `spawn`/`await`, missing annotations, misplaced modifiers, and malformed
-lists still fail in syntax-only mode.
+Core mode accepts `def spawnable` with `spawn f(args)` and `def deferred` with
+`schedule(exec, f(args))`. The latter parses as a call. Semantic analysis
+resolves the callee and checks handle ownership under [SPEC-040](concurrency.md).
+
+Inside a deferred function, use `suspend net.read(key, deadline)` or
+`suspend net.write(key, bytes, deadline)`. Like `spawn`, the prefix binds to
+the qualified call before any infix operator. Semantic analysis checks the
+enclosing function, the operation and its operands. The retired keyword
+`await` remains reserved and produces a migration diagnostic in prefix position.
+
+## Syntax-only tests
+
+`ParseMode::SyntaxOnly` supports statement fragments and legacy forms such
+as bracket array literals for stage-isolated tests. Only core mode accepts
+`spawn` and `suspend` expressions. Both modes reject missing annotations,
+misplaced modifiers and malformed lists. Generic struct templates, their
+methods, applications and fixed arrays using `[T; N]` and `{...}` parse in
+core mode. `compile_source` always uses core mode.
 
 The syntax-only parser shares token consumption and precedence with the core.
 Struct literals cannot take a control-flow body's opening brace. Generic

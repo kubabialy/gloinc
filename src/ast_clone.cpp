@@ -97,8 +97,8 @@ std::unique_ptr<Expression> expression(const Expression *source) {
     }
     if (auto *node = dynamic_cast<const SpawnExpression *>(source))
         return copied<SpawnExpression>(*node, node->op, expression(node->call.get()));
-    if (auto *node = dynamic_cast<const AwaitExpression *>(source))
-        return copied<AwaitExpression>(*node, expression(node->expr.get()));
+    if (auto *node = dynamic_cast<const SuspendExpression *>(source))
+        return copied<SuspendExpression>(*node, expression(node->expr.get()));
     throw std::logic_error("Unknown expression in checked specialization clone");
 }
 

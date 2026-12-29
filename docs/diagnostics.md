@@ -71,7 +71,10 @@ a result; they are tested in subprocesses.
 SPEC-008 validates UTF-8 across the entire source, including comments and text
 after a parsing error. Invalid encoding, NUL, BOM, non-ASCII identifiers, and
 malformed literals report lexical errors with byte spans. Reserved words have
-dedicated tokens; legacy `spawn`/`await` expressions fail explicitly in parsing.
+dedicated tokens. The parser reports the retired `await` prefix at the keyword
+and suggests `suspend`. In core mode, `spawn` and `suspend` expressions reach
+semantic analysis. Using `suspend` outside a deferred function or on an
+unsupported operation produces a semantic diagnostic.
 Type keywords and quoted literals cannot substitute for each other.
 
 SPEC-009 establishes consistent token consumption, core grammar/precedence, and

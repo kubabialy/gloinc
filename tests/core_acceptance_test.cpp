@@ -1029,8 +1029,8 @@ TEST_F(CoreAcceptanceTest, RejectDeferredSpawn) {
     rejects("reject/deferred_spawn.gloin", "spawnable");
 }
 
-TEST_F(CoreAcceptanceTest, RejectDeferredAwait) {
-    rejects("reject/deferred_await.gloin", "await requires a deferred function");
+TEST_F(CoreAcceptanceTest, RejectDeferredSuspend) {
+    rejects("reject/deferred_suspend.gloin", "suspend requires a deferred function");
 }
 
 TEST_F(CoreAcceptanceTest, RejectDeferredRun) { rejects("reject/deferred_run.gloin", "core"); }

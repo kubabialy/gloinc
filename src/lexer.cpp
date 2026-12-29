@@ -359,7 +359,9 @@ std::string token_type_to_string(const GloinTokenType type) {
         return "FN";
     case GLOIN_TOKEN_SPAWN:
         return "SPAWN";
-    case GLOIN_TOKEN_AWAIT:
+    case GLOIN_TOKEN_SUSPEND:
+        return "SUSPEND";
+    case GLOIN_TOKEN_LEGACY_AWAIT:
         return "AWAIT";
     case GLOIN_TOKEN_SWITCH:
         return "SWITCH";
@@ -638,7 +640,8 @@ GloinTokenType get_keyword_type(std::string_view identifier) {
     static const std::unordered_map<std::string_view, GloinTokenType> keywords = {
         {"fn", GLOIN_TOKEN_FN},
         {"spawn", GLOIN_TOKEN_SPAWN},
-        {"await", GLOIN_TOKEN_AWAIT},
+        {"suspend", GLOIN_TOKEN_SUSPEND},
+        {"await", GLOIN_TOKEN_LEGACY_AWAIT},
         {"switch", GLOIN_TOKEN_SWITCH},
         {"match", GLOIN_TOKEN_MATCH},
         {"case", GLOIN_TOKEN_CASE},
