@@ -1,8 +1,8 @@
 #pragma once
 #include "deferred_abi.h"
+#include "deferred_readiness.h"
 #include "executor_runtime.h"
 #include "worker_runtime.h"
-#include <poll.h>
 
 namespace gloin::tasks {
 class Driver {
@@ -38,21 +38,28 @@ class Driver {
         Record *reader = nullptr;
         Record *writer = nullptr;
         Record *&pending(bool writing) { return writing ? writer : reader; }
+        unsigned interests() const {
+            return (reader ? Readiness::read : 0) | (writer ? Readiness::write : 0);
+        }
     };
     Connection *lookup(uint64_t key);
     static Continuation run(void *frame, Wake wake) noexcept;
     bool try_io(Record &record, Connection *connection);
-    void wake_pending(Record *&pending);
-    void poll_io(bool idle);
+    bool park(Record &record, Connection &connection);
+    void wake_pending(Record &record);
+    void fail_pending(int32_t code, int32_t os);
+    void repair_deadline(size_t index);
+    void wait_io(bool idle);
     const uint64_t capability;
     const uint64_t *const address;
     Executor executor;
     const size_t limit;
     std::vector<Connection> connections;
-    std::vector<pollfd> pollset;
+    Readiness readiness;
     Driver *previous;
     std::vector<Record> records;
-    size_t waiting = 0;
+    std::vector<Record *> deadlines;
+    uint64_t latest_start = 0;
 };
 } // namespace gloin::tasks
 

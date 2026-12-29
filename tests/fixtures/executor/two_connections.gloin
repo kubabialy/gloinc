@@ -133,12 +133,41 @@ def deferred read_pair(key: net.ConnectionKey, deadline: time.Deadline, base: u3
 
         value = value * scale + byte.value;
         count = count + 1;
+
+        if count == 1 {
+            def echo: [u8; 1]                 = {chunk.value.bytes[0]};
+            def ack: result<net.WriteOutcome> = suspend net.write(key, echo[..], deadline);
+
+            if ack.erroneous { return ack.error; }
+            if ack.value.count != 1 { return error("missing acknowledgement"); }
+        }
     }
 
     return value;
 }
 
-// A FIFO marker runs after the first read and before the second byte is sent.
+// TCP delivery can take any number of turns. Wait for the echoed first byte,
+// then drive the write continuation through its next read before proceeding.
+def acknowledged(exec: &const task.Executor, peer: &net.Socket, expected: u8, deadline: time.Deadline) -> bool {
+    def mut byte: [u8; 1] = zeroed;
+
+    while parked(exec) {
+        def part: result<net.ReadOutcome> = peer.read(byte[..]);
+        if part.erroneous { return false; }
+        if part.value.count == 1 { return byte[0] == expected && parked(exec); }
+        if part.value.state != status.WOULD_BLOCK { return false; }
+
+        def clock: result<time.Instant> = time.monotonic_now();
+        if clock.erroneous { return false; }
+
+        def left: result<time.Duration> = deadline.remaining(clock.value);
+        if left.erroneous { return false; }
+        if left.value.nanoseconds == 0 { return false; }
+    }
+
+    return false;
+}
+
 def fragmented(exec: &const task.Executor, key: net.ConnectionKey, peer: &net.Socket, deadline: time.Deadline) -> bool {
     if !send_byte(peer, 48) { return false; }
 
@@ -146,7 +175,7 @@ def fragmented(exec: &const task.Executor, key: net.ConnectionKey, peer: &net.So
     if started.erroneous { return false; }
 
     def reader: task.Deferred<u32> = started.value;
-    def marked: bool               = parked(exec);
+    def marked: bool               = acknowledged(exec, peer, 48, deadline);
     def sent: bool                 = send_byte(peer, 162);
     def sample: result<u32>        = exec.drive_and_join(reader);
 
@@ -165,6 +194,12 @@ def deferred read_both(a: net.ConnectionKey, b: net.ConnectionKey, deadline: tim
 
     remaining = remaining - first.value.count;
 
+    def echo: [u8; 1]                 = {first.value.bytes[0]};
+    def ack: result<net.WriteOutcome> = suspend net.write(a, echo[..], deadline);
+
+    if ack.erroneous { return ack.error; }
+    if ack.value.count != 1 { return error("missing acknowledgement"); }
+
     def second: result<net.ReadChunk> = suspend net.read(b, deadline);
     if second.erroneous { return second.error; }
     if second.value.count != remaining { return error("expected a byte on B"); }
@@ -180,9 +215,8 @@ def sequential(exec: &const task.Executor, a: net.ConnectionKey, b: net.Connecti
     if started.erroneous { return false; }
 
     def reader: task.Deferred<u8> = started.value;
-    // One FIFO turn consumes A. The next one must suspend on B.
-    def ready: bool    = parked(exec) && parked(exec);
-    def mut sent: bool = true;
+    def ready: bool               = acknowledged(exec, left, 91, deadline);
+    def mut sent: bool            = true;
 
     if cancel {
         exec.cancel(reader);
@@ -380,7 +414,8 @@ def main() -> i32 {
     defer close_socket(&right);
 
     def mut owner: task.Executor = task.Executor.closed();
-    def opened: result<void>     = owner.open(3, 1024, 2);
+    // Include the acknowledgement write buffer alongside the saved read reply.
+    def opened: result<void> = owner.open(3, 2048, 2);
 
     if opened.erroneous { return 4; }
 

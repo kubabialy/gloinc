@@ -288,7 +288,7 @@ It runs the same source in JIT, native `-O0` and native `-O2`.
 
 The [native bridge](../src/deferred_abi.h) makes each transferred descriptor
 nonblocking. A connection has one reader slot and one writer slot. The driver
-polls both directions in one entry, using the earlier deadline. A second
+tracks readiness independently in each direction. A second
 operation in a busy direction fails with `IN_PROGRESS`. Closing the connection
 wakes both slots. Cancellation retires just the cancelled task's operation.
 
@@ -386,8 +386,25 @@ the executor owns the new connection and the caller receives a
 connection slots were occupied. A full table leaves queued clients available
 for a later accept after a connection closes. Each key permits one pending read
 and one pending write from separate tasks. At most `min(frames, 2 * sockets)`
-operations can wait. Polling scans the bounded table and waits at most until
-the earliest deadline. A short read and EOF are successful read outcomes.
+operations can wait. A short read and EOF are successful read outcomes.
+
+The [native queue](../src/deferred_readiness.cpp) uses kqueue on macOS and
+epoll on Linux. The first operation that would block opens one queue descriptor
+for the executor. A blocked direction stays registered until completion,
+expiry, cancellation or close. kqueue uses separate read and write filters.
+epoll combines the active directions in a single socket mask. The driver
+checks the connection generation before retrying I/O and checks the task and
+operation generations before queuing the continuation. A short read may still
+deliver buffered data after the peer has shut down its write side.
+
+The driver checks readiness after each turn with pending I/O and handles up
+to 64 native events per check. Level-triggered readiness preserves work beyond
+the current batch. A preallocated min-heap holds one pointer per pending
+operation. Its root supplies the earliest absolute deadline in constant time.
+Heap insertion and removal take logarithmic time in the number of pending
+operations. The ordinary readiness check skips unused socket slots. When no
+task can run, the executor waits until an event or the earliest deadline,
+rounding the timeout up to milliseconds and rechecking the clock on return.
 
 Collect each handle, then check `key.close(exec)` for each connection and
 `owner.close()` for the executor. Closing a connection wakes pending operations
@@ -398,8 +415,10 @@ retry. Reusing a socket slot issues a fresh key.
 The [two-connection driver](../tests/fixtures/executor/two_connections.gloin)
 opens the listener, both clients and executor from Gloin. A queued marker lets
 it confirm that both reads are pending. It sends B, joins B, and only then
-sends A. It also cancels a task at its second read and interleaves two instances
-of one function that take different branches before a loop. The
+sends A. For fragmented input, the reader echoes the first byte before the
+client sends the next. The fixture also cancels a task at its second read and
+interleaves two instances of one function that take different branches before
+a loop. The
 [write cases](../tests/fixtures/executor/writes.gloin) echo a read and send a
 257-byte payload across multiple writes.
 Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
@@ -453,10 +472,11 @@ The driver schedules A (`first_byte`) and B (`marker`) into a two-slot executor.
 Neither body runs during scheduling. The owner's `exec.drive_and_join(b)` drives
 the shared ready queue. A tries one read, sees would-block, saves its continuation
 and relinquishes the thread. B runs and yields 7 to the driver. The test peer
-then sends one byte. `exec.drive_and_join(a)` polls, resumes A, collects the
-byte and releases its frame. Collection returns one result. The embedder currently
-owns socket shutdown. In the planned Gloin-owned lifecycle the driver closes the socket and shuts down the
-empty executor. If scheduling A fails, close the socket and shut down. If B
+then sends one byte. `exec.drive_and_join(a)` waits for readiness, resumes A,
+collects the byte and releases its frame. Collection returns one result.
+The embedder owns socket shutdown in this example. In the Gloin-owned
+example the driver closes the socket and shuts down the empty executor.
+If scheduling A fails, close the socket and shut down. If B
 fails to schedule, cancel and collect A first. If B's collection fails, A still
 needs collection. If A's read fails, its collection releases the frame with the
 error. No branch frees the JIT module, socket table or executor under live work.

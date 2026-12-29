@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1324 tests on Linux** and **1325 on Apple Silicon macOS**.
+CTest discovers **1328 tests on Linux** and **1329 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -81,7 +81,7 @@ CTest discovers **1324 tests on Linux** and **1325 on Apple Silicon macOS**.
 | TimeRandomRuntimeTest | 13 |
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
-| ExecutorRuntimeTest | 11 |
+| ExecutorRuntimeTest | 15 |
 | DeferredExecutionTest | 6 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
@@ -113,12 +113,19 @@ empty writes, oversized requests and peer shutdown.
 The native readiness tests check independent read and write interest, data
 before EOF, repeated level-triggered notifications, removal of a queued event
 and re-registration with a new key on kqueue and epoll.
+Driver tests keep another task runnable during a wakeup, drain more than one
+batch of ready sockets and check deadline ordering after cancellation and
+close. An injected clock exercises expiry with queued bytes, clock failure,
+backward time and re-registration.
 
 The [two-connection executor fixture](fixtures/executor/two_connections.gloin) runs from
 a Gloin entry point in JIT and native O0/O2. It opens two loopback connections,
 parks both readers and verifies that B completes before A receives its byte.
-It checks preservation of a previous reply, cancellation at the second read,
-connection reuse, and independent resume positions for two tasks taking
+The reader echoes its first byte before the peer sends a second fragment or
+cancels a subsequent read. This handshake makes the test independent of TCP
+delivery timing. The fixture checks preservation of a previous reply,
+cancellation at the second read, connection reuse and independent resume
+positions for two tasks taking
 different paths through three read sites. Zero-duration deadlines exercise
 timeouts without sleeps. The [write cases](fixtures/executor/writes.gloin)
 echo a byte, check empty and expired writes, and verify all 257 payload bytes

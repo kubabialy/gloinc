@@ -9,7 +9,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
-#include <poll.h>
 #include <unistd.h>
 
 namespace gloin::tasks {
@@ -51,6 +50,8 @@ struct Driver::Record {
     Step step;
     Task task;
     Wake wake;
+    Connection *connection = nullptr;
+    size_t deadline_index = 0;
     size_t args, saved, output, result_size;
     IoRequest request;
     const uint8_t *write_data = nullptr;
@@ -63,7 +64,8 @@ struct Driver::Record {
 Driver::Driver(Limits bounds, uint64_t *owner)
     : capability(next_key.fetch_add(1)), address(owner ? owner : &capability),
       executor(bounds.slots, bounds.bytes), limit(bounds.bytes), connections(bounds.connections),
-      pollset(bounds.connections), previous(active), records(bounds.slots) {
+      previous(active), records(bounds.slots) {
+    deadlines.reserve(std::min(bounds.slots, 2 * bounds.connections));
     if (!capability)
         std::abort();
     if (owner)
@@ -93,10 +95,12 @@ uint64_t Driver::connection_key() const {
 }
 
 Driver::Connection *Driver::lookup(uint64_t key) {
-    for (auto &c : connections)
-        if (c.fd >= 0 && c.key == key)
-            return &c;
-    return nullptr;
+    // A ConnectionKey is opaque. Its low 16 bits index the executor's u16 socket
+    // table. Match the complete generation before consulting either direction.
+    const size_t index = key & UINT16_MAX;
+    if (!key || index >= connections.size() || connections[index].key != key)
+        return nullptr;
+    return &connections[index];
 }
 
 int32_t Driver::attach(int fd, uint64_t &key) {
@@ -110,11 +114,12 @@ int32_t Driver::attach(int fd, uint64_t &key) {
         const int flags = fcntl(fd, F_GETFL);
         if (flags < 0 || (!(flags & O_NONBLOCK) && fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0))
             return GLOIN_STD_IO_ERROR;
-        const auto fresh = next_key.fetch_add(1);
-        if (!fresh)
-            std::abort();
-        c = {fd, fresh};
-        key = fresh;
+        const auto generation = next_key.fetch_add(1);
+        const size_t index = &c - connections.data();
+        if (index > UINT16_MAX || generation > (UINT64_MAX >> 16))
+            return GLOIN_STD_OVERFLOW;
+        key = (generation << 16) | index;
+        c = {fd, key};
         return GLOIN_STD_OK;
     }
     return GLOIN_STD_WOULD_BLOCK;
@@ -127,7 +132,7 @@ int32_t Driver::close_connection(uint64_t key) {
     for (auto **slot : {&c->reader, &c->writer}) {
         if (*slot) {
             fail((*slot)->reply, "executor connection closed", GLOIN_STD_CLOSED);
-            wake_pending(*slot);
+            wake_pending(**slot);
         }
     }
     int fd = c->fd;
@@ -254,73 +259,150 @@ Continuation Driver::run(void *frame, Wake wake) noexcept {
     if (r->driver->try_io(*r, connection))
         return {run, true};
     r->wake = wake;
-    connection->pending(operation == step_write) = r;
-    ++r->driver->waiting;
+    if (!r->driver->park(*r, *connection))
+        return {run, true};
     return {run};
 }
 
-void Driver::poll_io(bool idle) {
-    uint64_t now = 0;
-    int32_t os = 0;
-    auto status = gloin_time_monotonic(&now, &os);
-    int wait_ms = idle ? INT_MAX : 0;
-    size_t count = 0;
-    // Poll each descriptor once, even with both directions pending.
-    for (auto &c : connections) {
-        if (!c.reader && !c.writer)
-            continue;
-        auto &entry = pollset[count++];
-        entry = {c.fd, 0, 0};
-        for (auto *r : {c.reader, c.writer}) {
-            if (!r)
-                continue;
-            entry.events |= r == c.reader ? POLLIN : POLLOUT;
-            auto &req = r->request;
-            if (status || now < req.start || now >= req.end)
-                wait_ms = 0;
-            else
-                wait_ms = static_cast<int>(
-                    std::min<uint64_t>(wait_ms, 1 + (req.end - now - 1) / 1000000));
-        }
-    }
-    int poll_error = 0;
-    if (!status && poll(pollset.data(), count, wait_ms) < 0 && errno != EINTR)
-        poll_error = errno;
-    if (!status && !poll_error)
-        status = gloin_time_monotonic(&now, &os);
-    auto ready = [&](Connection &c, Record *&pending, short events) {
-        if (!pending)
-            return;
-        auto &r = *pending;
-        if (status)
-            fail(r.reply, "clock read failed", status, os);
-        else if (poll_error)
-            fail(r.reply, "socket poll failed", GLOIN_STD_IO_ERROR, poll_error);
-        else {
-            if (!events && now >= r.request.start && now < r.request.end)
-                return;
-            if (!try_io(r, &c))
-                return;
-        }
-        wake_pending(pending);
+// The heap stores at most one entry per suspended task. Moving the last
+// entry into a removed slot can require a repair in either direction.
+void Driver::repair_deadline(size_t index) {
+    auto earlier = [&](size_t a, size_t b) {
+        return deadlines[a]->request.end < deadlines[b]->request.end;
     };
-    size_t index = 0;
-    for (auto &c : connections) {
-        if (!c.reader && !c.writer)
-            continue;
-        const auto events = pollset[index++].revents;
-        constexpr short errors = POLLERR | POLLHUP | POLLNVAL;
-        ready(c, c.reader, events & (POLLIN | errors));
-        ready(c, c.writer, events & (POLLOUT | errors));
+    auto move = [&](size_t to) {
+        std::swap(deadlines[index], deadlines[to]);
+        deadlines[index]->deadline_index = index;
+        deadlines[to]->deadline_index = to;
+        index = to;
+    };
+    while (index && earlier(index, (index - 1) / 2))
+        move((index - 1) / 2);
+    while (2 * index + 1 < deadlines.size()) {
+        size_t child = 2 * index + 1;
+        if (child + 1 < deadlines.size() && earlier(child + 1, child))
+            ++child;
+        if (!earlier(child, index))
+            break;
+        move(child);
     }
 }
 
-void Driver::wake_pending(Record *&pending) {
-    auto wake = pending->wake;
-    pending = nullptr;
-    --waiting;
-    if (!executor.wake(wake))
+bool Driver::park(Record &r, Connection &c) {
+    const bool writing = r.write_data != nullptr;
+    const unsigned before = c.interests();
+    const unsigned after = before | (writing ? Readiness::write : Readiness::read);
+    if (int os = readiness.update(c.fd, c.key, before, after)) {
+        fail(r.reply, "cannot register socket readiness", GLOIN_STD_IO_ERROR, os);
+        return false;
+    }
+    c.pending(writing) = &r;
+    r.connection = &c;
+    r.deadline_index = deadlines.size();
+    deadlines.push_back(&r);
+    repair_deadline(r.deadline_index);
+    latest_start = std::max(latest_start, r.request.start);
+    return true;
+}
+
+void Driver::wake_pending(Record &r) {
+    auto &c = *r.connection;
+    const unsigned before = c.interests();
+    c.pending(r.write_data != nullptr) = nullptr;
+    r.connection = nullptr;
+    const size_t index = r.deadline_index;
+    deadlines[index] = deadlines.back();
+    deadlines[index]->deadline_index = index;
+    deadlines.pop_back();
+    if (index < deadlines.size())
+        repair_deadline(index);
+    if (deadlines.empty())
+        latest_start = 0;
+    const int os = readiness.update(c.fd, c.key, before, c.interests());
+    if (!executor.wake(r.wake))
         std::abort();
+    // An unremovable watch could spin forever. Preserve this completed result,
+    // retire every other registration and recreate the queue on the next wait.
+    if (os)
+        fail_pending(GLOIN_STD_IO_ERROR, os);
+}
+
+void Driver::fail_pending(int32_t code, int32_t os) {
+    readiness.reset();
+    for (auto *r : deadlines) {
+        r->connection->pending(r->write_data != nullptr) = nullptr;
+        r->connection = nullptr;
+        fail(r->reply, "executor readiness wait failed", code, os);
+        if (!executor.wake(r->wake))
+            std::abort();
+    }
+    deadlines.clear();
+    latest_start = 0;
+}
+
+void Driver::wait_io(bool idle) {
+    uint64_t now = 0;
+    int32_t os = 0;
+    int wait_ms = 0;
+    if (idle) {
+        if (auto status = gloin_time_monotonic(&now, &os)) {
+            fail_pending(status, os);
+            return;
+        }
+        const auto end = deadlines.front()->request.end;
+        if (now >= latest_start && now < end)
+            wait_ms = static_cast<int>(std::min<uint64_t>(INT_MAX, 1 + (end - now - 1) / 1000000));
+    }
+    Readiness::Batch events;
+    const int count = readiness.wait(events, wait_ms);
+    if (count < 0) {
+        fail_pending(GLOIN_STD_IO_ERROR, -count);
+        return;
+    }
+    if (auto status = gloin_time_monotonic(&now, &os)) {
+        fail_pending(status, os);
+        return;
+    }
+    // A broken or replaced monotonic clock can precede a task's supplied start.
+    // Only that exceptional case needs to inspect all registered starts.
+    if (now < latest_start) {
+        latest_start = 0;
+        for (auto &r : records) {
+            if (!r.connection)
+                continue;
+            if (now < r.request.start) {
+                fail(r.reply, "invalid I/O deadline", GLOIN_STD_INVALID);
+                wake_pending(r);
+            } else {
+                latest_start = std::max(latest_start, r.request.start);
+            }
+        }
+    }
+    while (!deadlines.empty() && now >= deadlines.front()->request.end) {
+        auto &r = *deadlines.front();
+        fail(r.reply, r.write_data ? "write deadline expired" : "read deadline expired",
+             GLOIN_STD_TIMED_OUT);
+        wake_pending(r);
+    }
+    // Only the owner changes registrations. Drain this batch before running
+    // another continuation, so a retired operation cannot be rearmed mid-batch.
+    for (int i = 0; i < count; ++i) {
+        const auto &event = events[i];
+        auto *c = lookup(event.key);
+        if (!c)
+            continue;
+        auto ready = [&](Record *r, unsigned direction) {
+            if (!r || !(event.directions & direction))
+                return;
+            if (event.error)
+                fail(r->reply, "socket readiness failed", GLOIN_STD_IO_ERROR, event.error);
+            else if (!try_io(*r, c))
+                return;
+            wake_pending(*r);
+        };
+        ready(c->reader, Readiness::read);
+        ready(c->writer, Readiness::write);
+    }
 }
 
 void Driver::cancel(void *handle) {
@@ -331,12 +413,8 @@ void Driver::cancel(void *handle) {
         return;
     r->cancelled = true;
     fail(r->reply, "deferred task cancelled", GLOIN_STD_CANCELLED);
-    auto *c = lookup(r->request.connection);
-    if (c) {
-        auto &pending = c->pending(r->write_data != nullptr);
-        if (pending == r)
-            wake_pending(pending);
-    }
+    if (r->connection)
+        wake_pending(*r);
 }
 
 extern "C" void gloin_task_cancel(const void *exec, void *handle) {
@@ -356,8 +434,8 @@ void Driver::join(void *handle, void *result, size_t size) {
         if (code != GLOIN_STD_IN_PROGRESS)
             std::abort();
         code = executor.drive_one();
-        if (waiting)
-            poll_io(code == GLOIN_STD_WOULD_BLOCK);
+        if (!deadlines.empty())
+            wait_io(code == GLOIN_STD_WOULD_BLOCK);
         else if (code != GLOIN_STD_OK)
             std::abort();
     }
