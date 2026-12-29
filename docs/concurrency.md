@@ -288,8 +288,9 @@ can execute that same await repeatedly. Each read gets a fresh chunk. An
 immediately available reply queues the continuation at the FIFO tail so other
 ready tasks can run. Immutable transfer-safe arguments live in the captured
 argument record. The compiler reserves aligned frame storage for live native
-scalars and private, transfer-safe locals in the loop. Escaping local addresses
-and borrowed values live across the await are rejected. A Gloin driver must explicitly check admission and
+scalars and private, transfer-safe locals, including mutable counters. The same
+lifetime checks apply to straight-line code, branches and loops. Escaping local
+addresses and borrowed values live across the await are rejected. A Gloin driver must explicitly check admission and
 transfer each successful handle exactly once. `drive_and_join` consumes it on
 the same executor. The native driver supports one pending read per registered connection and polls all pending reads against their original deadlines.
 

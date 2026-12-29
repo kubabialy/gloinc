@@ -52,10 +52,8 @@ bool after(AwaitReadOp wait, OpOperand &use) {
 }
 struct Suspension {
     AwaitReadOp wait;
-    SmallVector<Value> saved;
     SmallVector<StackAllocOp> resume_allocations;
     SmallVector<Value> frame_values;
-    bool in_cfg = false;
 };
 
 bool privateStorage(Value address) {
@@ -84,6 +82,16 @@ LogicalResult inspectCFG(func::FuncOp fn, Suspension &plan) {
             (!info->isLiveOut(v) && analysis.isDeadAfter(v, plan.wait)))
             return success();
         if (auto allocation = v.getDefiningOp<StackAllocOp>()) {
+            // Codegen hoists scratch slots into the entry block. If all real uses
+            // follow its read, create the slot on the resume stack as before.
+            if (plan.wait->getBlock() == &fn.front() &&
+                llvm::all_of(v.getUses(), [&](OpOperand &use) {
+                    return after(plan.wait, use) ||
+                           (isa<ToLayoutOp>(use.getOwner()) && use.getOwner()->use_empty());
+                })) {
+                plan.resume_allocations.push_back(allocation);
+                return success();
+            }
             llvm::SmallDenseSet<Type> seen;
             if (copyable(allocation.getSourceType(), fn->getParentOfType<ModuleOp>(), seen) &&
                 privateStorage(v)) {
@@ -134,41 +142,7 @@ LogicalResult inspect(func::FuncOp fn, Suspension &plan) {
     });
     if (waits.wasInterrupted())
         return failure();
-    if (!plan.wait)
-        return success();
-    plan.in_cfg = plan.wait->getBlock() != &fn.front();
-    if (plan.in_cfg)
-        return inspectCFG(fn, plan);
-    auto inspect_value = [&](Value v) -> LogicalResult {
-        if (!llvm::any_of(v.getUses(), [&](OpOperand &use) { return after(plan.wait, use); }))
-            return success();
-        if (auto alloca = v.getDefiningOp<StackAllocOp>();
-            alloca && llvm::all_of(v.getUses(), [&](OpOperand &use) {
-                return after(plan.wait, use) ||
-                       (isa<ToLayoutOp>(use.getOwner()) && use.getOwner()->use_empty());
-            })) {
-            plan.resume_allocations.push_back(alloca);
-            return success();
-        }
-
-        if (!isa<IntegerType, FloatType>(v.getType()))
-            return plan.wait.emitOpError(
-                       "only immutable native scalars may remain live across await, found ")
-                   << v;
-        plan.saved.push_back(v);
-        return success();
-    };
-    for (Value arg : fn.getArguments())
-        if (failed(inspect_value(arg)))
-            return failure();
-    for (auto &op : fn.getBody().front()) {
-        if (&op == plan.wait.getOperation())
-            break;
-        for (auto v : op.getResults())
-            if (failed(inspect_value(v)))
-                return failure();
-    }
-    return success();
+    return plan.wait ? inspectCFG(fn, plan) : success();
 }
 } // namespace
 
@@ -269,8 +243,6 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
         args.push_back(cast<TypeAttr>(attr).getValue());
     auto arguments = record(b, args);
     SmallVector<Type> spills;
-    for (auto v : plan.saved)
-        spills.push_back(v.getType());
     for (auto v : plan.frame_values) {
         auto a = v.getDefiningOp<StackAllocOp>();
         spills.push_back(a ? a.getElementType() : v.getType());
@@ -339,12 +311,6 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
             }
         }
         b.setInsertionPointToEnd(suspend);
-        Value savedValues = b.create<LLVM::ZeroOp>(wloc, saved);
-        for (auto [i, v] : llvm::enumerate(plan.saved))
-            savedValues = b.create<LLVM::InsertValueOp>(wloc, savedValues, v,
-                                                        ArrayRef<int64_t>{static_cast<int64_t>(i)});
-        if (!plan.saved.empty())
-            b.create<LLVM::StoreOp>(wloc, savedValues, dispatch->getArgument(2));
         auto instant = record(b, {b.getI64Type()});
         auto deadline = record(b, {instant, instant});
         auto request = record(b, {instant, deadline});
@@ -358,16 +324,6 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
         b.create<LLVM::ReturnOp>(wloc, ValueRange{pending});
 
         b.setInsertionPoint(wait);
-        if (!plan.saved.empty()) {
-            Value snapshot = b.create<LLVM::LoadOp>(wloc, saved, dispatch->getArgument(2));
-            for (auto [i, v] : llvm::enumerate(plan.saved)) {
-                Value restored = b.create<LLVM::ExtractValueOp>(
-                    wloc, snapshot, ArrayRef<int64_t>{static_cast<int64_t>(i)});
-                v.replaceUsesWithIf(restored, [&](OpOperand &use) {
-                    return !start->findAncestorOpInBlock(*use.getOwner());
-                });
-            }
-        }
         for (auto allocation : plan.resume_allocations) {
             for (auto *user : llvm::make_early_inc_range(allocation->getUsers()))
                 if (isa<ToLayoutOp>(user) && user->use_empty())
@@ -381,7 +337,7 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
         wait.erase();
     }
 
-    b.setInsertionPointToStart(plan.in_cfg ? dispatch : start);
+    b.setInsertionPointToStart(dispatch);
     if (!args.empty()) {
         Value captured = b.create<LLVM::LoadOp>(loc, arguments, dispatch->getArgument(0));
         for (auto [i, arg] : llvm::enumerate(start->getArguments())) {

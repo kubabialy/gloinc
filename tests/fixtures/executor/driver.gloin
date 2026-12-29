@@ -13,8 +13,9 @@ def start_increment() -> u32 {
 }
 
 def deferred reader(seed: u32, key: net.ConnectionKey, deadline: time.Deadline) -> result<u32> {
-    // This scalar must survive returning control to the executor.
-    def saved: u32                   = seed + start_increment();
+    // Both locals must survive suspension in the entry block.
+    def saved: u32                   = start_increment();
+    def mut total: u32               = seed;
     def reply: result<net.ReadChunk> = await net.read(key, deadline);
 
     if reply.erroneous { return reply.error; }
@@ -27,7 +28,9 @@ def deferred reader(seed: u32, key: net.ConnectionKey, deadline: time.Deadline) 
     def byte: result<u32> = u32(reply.value.bytes[0]);
     if byte.erroneous { return byte.error; }
 
-    return saved + byte.value;
+    total = total + byte.value;
+
+    return total + saved;
 }
 
 def deferred marker() -> u32 {

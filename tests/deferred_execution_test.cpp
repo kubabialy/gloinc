@@ -79,6 +79,29 @@ TEST_F(DeferredExecutionTest, GloinDrivesReaderAndMarkerOnOneThread) {
 }
 } // namespace
 
+TEST_F(DeferredExecutionTest, PrivateCounterCanCrossAnEntryOrGuardedRead) {
+    for (const char *guard : {"", "if count == 0 { return 0; }"}) {
+        SCOPED_TRACE(guard);
+        std::string source = R"(import "@net"; import "@time";
+            def deferred size(k: net.ConnectionKey, d: time.Deadline) -> result<u64> {
+                def mut count: u64 = 10;
+        )";
+        source += guard;
+        source += R"(
+                def chunk: result<net.ReadChunk> = await net.read(k, d);
+                if chunk.erroneous { return chunk.error; }
+                count = count + chunk.value.count;
+                return count;
+            })";
+        mlir::MLIRContext context;
+        auto result = compile_source(source, "counter.gloin", context, CompilationMode::Module,
+                                     CompilationOutput::LLVM);
+        std::ostringstream errors;
+        result.diagnostics->render(errors);
+        EXPECT_TRUE(result.success()) << errors.str();
+    }
+}
+
 TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
     const std::string prelude = R"(import "@task"; import "@net"; import "@time";
         def deferred work() -> u32 { return 7; }
