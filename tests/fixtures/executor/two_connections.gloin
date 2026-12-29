@@ -3,6 +3,7 @@ import "@net";
 import "@status";
 import "@task";
 import "@time";
+import "./writes";
 
 def deferred first_byte(key: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
     def read: result<net.ReadChunk> = await net.read(key, deadline);
@@ -323,6 +324,12 @@ def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, 
     if code == 0 {
         if !send_byte(left, 1) || !send_byte(right, 2) || !interleave(exec, a, b, until.value, expired.value) {
             code = 33;
+        }
+    }
+
+    if code == 0 {
+        if !send_byte(left, 171) || !writes.verify(exec, a, left, until.value, expired.value) {
+            code = 34;
         }
     }
 

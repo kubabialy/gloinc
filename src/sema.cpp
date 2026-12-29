@@ -1486,7 +1486,7 @@ std::shared_ptr<Type> Sema::check_expression_impl(const Expression *expr) {
 
     } else if (const auto *await_expr = dynamic_cast<const AwaitExpression *>(expr)) {
         if (recording)
-            return check_await_read(await_expr);
+            return check_await_io(await_expr);
         auto inner_type = check_expression(await_expr->expr.get());
         if (!inner_type)
             return nullptr;

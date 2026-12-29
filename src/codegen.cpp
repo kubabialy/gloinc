@@ -1371,13 +1371,20 @@ mlir::Value CodeGen::gen_expression_impl(const Expression *expr) {
         }
     } else if (auto *awaitExpr = dynamic_cast<const AwaitExpression *>(expr)) {
         if (checked_data) {
-            if (!checked_data->read_awaits.contains(awaitExpr))
+            auto kind = checked_data->io_awaits.find(awaitExpr);
+            if (kind == checked_data->io_awaits.end())
                 fail("missing checked await");
-            const auto &read = static_cast<const CallExpression &>(*awaitExpr->expr);
-            auto connection = gen_expression(read.arguments[0].get());
-            auto deadline = gen_expression(read.arguments[1].get());
-            return builder.create<gloin::AwaitReadOp>(
-                location(), source_type(checked_data->types.at(expr)), connection, deadline);
+            const auto &call = static_cast<const CallExpression &>(*awaitExpr->expr);
+            auto reply = source_type(checked_data->types.at(expr));
+            auto connection = gen_expression(call.arguments[0].get());
+            if (kind->second == AwaitKind::Write) {
+                auto bytes = gen_expression(call.arguments[1].get());
+                auto deadline = gen_expression(call.arguments[2].get());
+                return builder.create<gloin::AwaitWriteOp>(location(), reply, connection, bytes,
+                                                           deadline);
+            }
+            auto deadline = gen_expression(call.arguments[1].get());
+            return builder.create<gloin::AwaitReadOp>(location(), reply, connection, deadline);
         }
         auto handle = gen_layout_expression(awaitExpr->expr.get());
         if (!handle)

@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1318 tests on Linux** and **1319 on Apple Silicon macOS**.
+CTest discovers **1319 tests on Linux** and **1320 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -82,7 +82,7 @@ CTest discovers **1318 tests on Linux** and **1319 on Apple Silicon macOS**.
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
 | ExecutorRuntimeTest | 9 |
-| DeferredExecutionTest | 4 |
+| DeferredExecutionTest | 5 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
 | EnumTest | 3 |
@@ -117,7 +117,10 @@ parks both readers and verifies that B completes before A receives its byte.
 It checks preservation of a previous reply, cancellation at the second read,
 connection reuse, and independent resume positions for two tasks taking
 different paths through three read sites. Zero-duration deadlines exercise
-timeouts without sleeps.
+timeouts without sleeps. The [write cases](fixtures/executor/writes.gloin)
+echo a byte, check empty and expired writes, and verify all 257 payload bytes
+across a loop of short writes. Rejection cases cover operand types and order,
+the deferred context, unchecked results and a slice reused across suspension.
 
 ## Running and inspecting tests
 

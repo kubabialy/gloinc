@@ -18,6 +18,11 @@ void add_host_entry(mlir::ModuleOp module, bool jit) {
     auto ptr = LLVM::LLVMPointerType::get(b.getContext());
     auto drive = module.lookupSymbol<LLVM::LLVMFuncOp>("drive");
     ASSERT_TRUE(drive);
+    // The JIT passes this module's own definition to the host. An interposable
+    // address uses a GOT page that can be out of ADRP range on Linux AArch64
+    // when ASan places JIT code and data far apart.
+    if (jit)
+        drive.setDsoLocal(true);
     auto hostType = LLVM::LLVMFunctionType::get(b.getI32Type(), {ptr}, false);
     b.setInsertionPointToEnd(module.getBody());
     LLVM::LLVMFuncOp host;
@@ -172,6 +177,55 @@ TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
         def y: result<u32> = a.drive_and_join(h);
         if y.erroneous { return 0; } return y.value; })",
            "already been collected");
+}
+
+TEST_F(DeferredExecutionTest, RejectsInvalidWriteFormsAndLiveSlices) {
+    auto reject = [](const std::string &body, const char *message, bool deferred = true) {
+        SCOPED_TRACE(body);
+        std::string source = R"(import "@net"; import "@time"; def )";
+        if (deferred)
+            source += "deferred ";
+        source += R"(bad(k: net.ConnectionKey, d: time.Deadline) -> result<u64> {
+            def bytes: [u8; 2] = {1, 2};
+        )";
+        source += body + "}";
+        mlir::MLIRContext context;
+        auto result = compile_source(source, "bad_write.gloin", context);
+        std::ostringstream errors;
+        result.diagnostics->render(errors);
+        EXPECT_FALSE(result.success());
+        EXPECT_NE(errors.str().find(message), std::string::npos) << errors.str();
+    };
+    const std::string checked = R"(
+        def sent: result<net.WriteOutcome> = await net.write(k, bytes[..], d);
+        if sent.erroneous { return sent.error; }
+        return sent.value.count;
+    )";
+    reject(checked, "await requires a deferred function", false);
+    reject("def r: result<net.WriteOutcome> = await net.write(k, d); return 0;",
+           "net.write(connection, bytes, deadline)");
+    reject("def r: result<net.WriteOutcome> = await k.write(bytes[..], d); return 0;",
+           "net.write(connection, bytes, deadline)");
+    reject("def r: result<net.WriteOutcome> = await net.write(k, d, bytes[..]); return 0;",
+           "[const u8]");
+    reject("def r: result<net.WriteOutcome> = await net.write(k, bytes, d); return 0;",
+           "[const u8]");
+    reject(R"(def signed: [i8; 1] = {1};
+        def r: result<net.WriteOutcome> = await net.write(k, signed[..], d); return 0;)",
+           "[const u8]");
+    reject("def r: result<net.WriteOutcome> = await net.write(d, bytes[..], d); return 0;",
+           "net.ConnectionKey");
+    reject("def r: result<net.WriteOutcome> = await net.write(k, bytes[..], k); return 0;",
+           "time.Deadline");
+    reject("def r: result<net.WriteOutcome> = await net.write(k, bytes[..], d); return 0;",
+           "must be checked");
+    reject(R"(def view: [const u8] = bytes[..];
+        def first: result<net.WriteOutcome> = await net.write(k, view, d);
+        if first.erroneous { return first.error; }
+        def next: result<net.WriteOutcome> = await net.write(k, view, d);
+        if next.erroneous { return next.error; }
+        return next.value.count;)",
+           "live across await");
 }
 
 TEST_F(DeferredExecutionTest, GloinOwnsTwoConnectionsAndCollectsReadyReaderFirst) {

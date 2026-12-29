@@ -312,7 +312,7 @@ class Sema {
     const CallExpression *scheduling = nullptr;
     std::shared_ptr<Type> standard_record(std::string_view module, std::string_view name);
     std::shared_ptr<Type> check_schedule(const CallExpression *call);
-    std::shared_ptr<Type> check_await_read(const AwaitExpression *expression);
+    std::shared_ptr<Type> check_await_io(const AwaitExpression *expression);
     bool executor_ref(const std::shared_ptr<Type> &type);
     bool resolving_callee = false;
     bool checking_constant = false;

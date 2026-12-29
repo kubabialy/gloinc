@@ -11,8 +11,9 @@ and native builds. A successful spawn creates a joinable OS thread. The verifier
 branches and loops. Every returning success path must transfer the handle once
 and join it once. A worker returning `result<u32>` gives the caller one
 `result<u32>` at join. Local fixed arrays can transfer and join handles at constant indices or in
-counted loops. A deferred function can suspend at multiple TCP reads, including
-reads in branches and loops. Each task has at most one pending read at a time.
+counted loops. A deferred function can suspend at multiple TCP reads and
+writes, including in branches and loops. Each task has at most one pending
+operation at a time.
 [Roadmap](roadmap-0.4.0.md#milestone-1--freeze-the-concurrency-contract-spec-040)
 
 ## Who runs a call?
@@ -24,6 +25,7 @@ reads in branches and loops. Each task has at most one pending read at a time.
 | `spawn f(x)` | Copy arguments once in source order, reserve a worker slot and start one OS thread. The worker can finish before launch returns. | The caller consumes its worker handle at join. |
 | `schedule(exec, f(x))` | Copy arguments into an executor-owned frame and enqueue it. The body first runs when the owner drives the executor. | The driver consumes its task handle after driving the executor to completion. |
 | `await net.read(connection, deadline)` | Inside a deferred body, attempt a nonblocking read. On would-block, retain the continuation and register for readiness. | Resume the same frame on the same executor thread with one checked outcome. |
+| `await net.write(connection, bytes, deadline)` | Copy up to 256 bytes into the task frame and attempt a nonblocking send. Suspend on backpressure. | Resume with `result<net.WriteOutcome>` after one successful send, an empty write or a failure. |
 
 Use `def spawnable` for worker entry points and `def deferred` for cooperative
 entry points. A spawnable function may also be called synchronously. A deferred
@@ -312,8 +314,8 @@ The frame keeps the first result until the task can use it after the second
 read. On these targets that result takes 296 bytes. Keeping only an extracted
 `net.ReadChunk` takes 264 bytes. Saving only a byte count needs a `u64`.
 The executor charges the full aligned frame on admission, including storage
-for values live across any suspension. A value live across multiple reads
-occupies one field. With two or more read sites the frame also stores a
+for values live across any suspension. A value live across multiple operations
+occupies one field. With two or more await sites the frame also stores a
 32-bit resume index. A loop with a single site needs no index.
 
 Immutable transfer-safe arguments live in the captured argument record.
@@ -321,8 +323,46 @@ Live native scalars and private, transfer-safe locals, including mutable
 counters, follow the same checks in straight-line code, branches and loops.
 Escaping local addresses and borrowed values live across an await are rejected.
 The driver checks admission and transfers each successful handle exactly once.
-`drive_and_join` consumes it on the scheduling executor. The native driver
-allows one pending read per connection and polls each against its own deadline.
+`drive_and_join` consumes it on the scheduling executor.
+
+### Writing from a deferred function
+
+Inside `def deferred`, use `await net.write(key, bytes, deadline)`. The operands,
+in order, are a `net.ConnectionKey`, a `[const u8]` slice and an absolute
+`time.Deadline`. A mutable byte slice can supply the read-only view. Use
+`data[..]` for a whole array. The compiler checks the standard `@net` module
+and requires the same result handling as an ordinary fallible call.
+
+Each task whose body contains a write reserves one 256-byte buffer in its
+frame, shared by all its write sites. Each execution copies the first
+`min(bytes.len, 256)` bytes before suspension. The driver retries that copy
+on writable readiness until the socket accepts bytes or the operation fails.
+An immediate outcome still queues the continuation at the FIFO tail.
+On success `would_block` is false. An empty write returns zero. A nonempty
+write returns a positive count that can be shorter than the requested range.
+
+This example sends a fixed record with a single time budget. Each iteration
+creates a fresh slice of the unsent suffix. A slice held across an await
+would fail the lifetime check.
+
+```gloin
+def deferred send_frame(key: net.ConnectionKey, data: [u8; 512], until: time.Deadline) -> result<u64> {
+    def mut offset: u64 = 0;
+
+    while offset < 512 {
+        def sent: result<net.WriteOutcome> = await net.write(key, data[offset..], until);
+        if sent.erroneous { return sent.error; }
+
+        offset = offset + sent.value.count;
+    }
+
+    return offset;
+}
+```
+
+Expiry before a send returns `status.TIMED_OUT` without attempting that send.
+Cancellation and later failures cannot recall bytes the socket already
+accepted. Protocols that need recovery must account for prior progress.
 
 ### Opening and closing an executor from Gloin
 
@@ -338,13 +378,14 @@ Use `listener.accept_on(exec)` on a listening IPv4 TCP socket. On success
 the executor owns the new connection and the caller receives a
 `net.ConnectionKey`. `WOULD_BLOCK` means the accept queue was empty or all
 connection slots were occupied. A full table leaves queued clients available
-for a later accept after a connection closes. Each key permits one pending read,
-so at most the smaller of the frame and socket limits can be waiting. Polling scans the
-bounded table, waits at most until the earliest deadline, and wakes the
-corresponding readers. A short read and EOF are successful read outcomes.
+for a later accept after a connection closes. Each key permits one pending read
+and one pending write from separate tasks. At most `min(frames, 2 * sockets)`
+operations can wait. Polling scans the bounded table and waits at most until
+the earliest deadline. A short read and EOF are successful read outcomes.
 
 Collect each handle, then check `key.close(exec)` for each connection and
-`owner.close()` for the executor. Closing a connection wakes its pending read with `CLOSED` and retires the key. Closing the executor with any admitted tasks or open
+`owner.close()` for the executor. Closing a connection wakes pending operations
+with `CLOSED` and retires the key. Closing the executor with any admitted tasks or open
 connections also returns `IN_PROGRESS`. The caller can drain and
 retry. Reusing a socket slot issues a fresh key.
 
@@ -352,7 +393,9 @@ The [two-connection driver](../tests/fixtures/executor/two_connections.gloin)
 opens the listener, both clients and executor from Gloin. A queued marker lets
 it confirm that both reads are pending. It sends B, joins B, and only then
 sends A. It also cancels a task at its second read and interleaves two instances
-of one function that take different branches before a loop.
+of one function that take different branches before a loop. The
+[write cases](../tests/fixtures/executor/writes.gloin) echo a read and send a
+257-byte payload across multiple writes.
 Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
 
 `exec.cancel(handle)` requests cancellation on the scheduling executor. The owner
@@ -377,8 +420,8 @@ worker transfer rules. An executor-issued connection key is a special additional
 argument whose executor identity and slot generation must match. The executor
 opens or accepts and owns the native socket. A key grants operations on that
 socket only on its owner thread. Existing freely copied `net.Socket` values
-cannot be adopted safely. Reject a second simultaneous read on one socket with
-`status.IN_PROGRESS` before consuming any data.
+cannot be adopted safely. Reject a second simultaneous read or a second
+simultaneous write with `status.IN_PROGRESS` before transferring any bytes.
 
 The first read returns `result<net.ReadChunk>`. This value contains a
 count and a fixed array of 256 initialized bytes. A positive count is one read,
@@ -423,8 +466,8 @@ deadline. A computation that never yields can occupy the executor indefinitely.
 | Queued → running | Owner dispatches once. Ordinary task return records a terminal outcome. |
 | Running → pending | Register the frame, socket generation and operation generation before polling. A registration-capacity failure is delivered at the await. |
 | Pending → ready | Validate both generations before queuing one continuation. Ignore stale and duplicate notifications. |
-| Competing events | Serialize on the owner thread. At a read attempt, process accepted cancellation, socket close and observed expiry, in that order, before retrying I/O. A published terminal outcome wins over all later events. |
-| Cancel or close | Owner cancellation invalidates the pending operation and resumes cleanup with a cancellation outcome. Closing the socket invalidates its key and wakes pending reads with `status.CLOSED`. No asynchronous interruption of running code. |
+| Competing events | Serialize on the owner thread. At each attempt, process accepted cancellation, socket close and observed expiry, in that order, before retrying I/O. A published terminal outcome wins over all later events. |
+| Cancel or close | Owner cancellation invalidates the pending operation and resumes cleanup with a cancellation outcome. Closing the socket invalidates its key and wakes pending reads and writes with `status.CLOSED`. No asynchronous interruption of running code. |
 | Cleanup | Run registered function defers once in reverse order on normal return, error return or cooperative cancellation. Defers cannot suspend. Retire the registration before releasing the frame or reusing the socket slot. |
 | Collection and shutdown | Collection consumes a terminal outcome once. Shutdown requires all tasks collected and sockets closed. The owner can cancel pending tasks then drive and collect them. OS workers have no cancellation, detachment or bounded join time in v1. |
 
@@ -443,6 +486,7 @@ in the same example must fail checking.
 | Worker join | May wait indefinitely for work. Copy out at most the result representation and reap the native thread once. |
 | Schedule | Charge the compiler-known frame size including live locals, read storage, defers and result slot. One ready entry per frame. No native thread per task. |
 | Pending read | One registration and at most one 256-byte payload per pending read, plus metadata. A completed frame retains its result until collection. |
+| Pending write | One registration. The task keeps its 256-byte write buffer charged to the frame budget until collection. Read-only tasks pay no write-buffer cost. |
 | Driver turn | One continuation followed by readiness processing bounded by the socket/registration limits. User code between suspension points has no time bound. |
 
 Future tests must use the checked parser, semantic analysis, CheckedProgram

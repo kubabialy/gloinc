@@ -735,6 +735,12 @@ def AwaitReadOp : Gloin_Op<"await_read"> {
     let results = (outs GloinResult:$reply);
     let hasVerifier = 1;
 }
+def AwaitWriteOp : Gloin_Op<"await_write"> {
+    let summary = "Copy a bounded byte prefix and suspend until a stream write makes progress";
+    let arguments = (ins GloinStruct:$connection, GloinSlice:$bytes, GloinStruct:$deadline);
+    let results = (outs GloinResult:$reply);
+    let hasVerifier = 1;
+}
 
 // Async Call Op (for deferred functions)
 // def handle: Deferred<Result<T, E>> = fetch_config(...);

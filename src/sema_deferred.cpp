@@ -52,7 +52,7 @@ std::shared_ptr<Type> Sema::check_schedule(const CallExpression *call) {
         std::make_shared<ThreadHandleType>(result ? result->value : returned, true));
 }
 
-std::shared_ptr<Type> Sema::check_await_read(const AwaitExpression *expression) {
+std::shared_ptr<Type> Sema::check_await_io(const AwaitExpression *expression) {
     if (!current_function || !current_function->is_deferred) {
         log_error("await requires a deferred function");
         return nullptr;
@@ -62,21 +62,35 @@ std::shared_ptr<Type> Sema::check_await_read(const AwaitExpression *expression) 
         call ? dynamic_cast<const MemberAccessExpression *>(call->function.get()) : nullptr;
     auto *name = member ? dynamic_cast<const Identifier *>(member->member.get()) : nullptr;
     auto *base = member ? dynamic_cast<const Identifier *>(member->left.get()) : nullptr;
-    if (!name || name->value != "read" || !base || current_scope->resolve(base->value) ||
-        !imports.contains(base->value) || imports.at(base->value)->standard_name != "net" ||
-        call->arguments.size() != 2) {
-        log_error("await expects net.read(connection, deadline)");
+    const bool writing = name && name->value == "write";
+    if (!name || (!writing && name->value != "read") || !base ||
+        current_scope->resolve(base->value) || !imports.contains(base->value) ||
+        imports.at(base->value)->standard_name != "net" ||
+        call->arguments.size() != (writing ? 3u : 2u)) {
+        log_error("await expects net.read(connection, deadline) or net.write(connection, bytes, "
+                  "deadline)");
         return nullptr;
     }
     auto key = standard_record("net", "ConnectionKey");
     auto deadline = standard_record("time", "Deadline");
-    auto chunk = standard_record("net", "ReadChunk");
-    auto a = check_expression(call->arguments[0].get());
-    auto b = check_expression(call->arguments[1].get());
-    if (!a || !b || !key || !deadline || !chunk || !a->equals(*key) || !b->equals(*deadline)) {
-        log_error("await net.read expects net.ConnectionKey and time.Deadline");
+    auto payload = standard_record("net", writing ? "WriteOutcome" : "ReadChunk");
+    auto connection = check_expression(call->arguments[0].get());
+    if (writing) {
+        auto expected = std::make_shared<SliceType>(get_builtin_type("u8"), true);
+        auto bytes = check_typed_expression(call->arguments[1].get(), expected);
+        if (!bytes || !bytes->equals(*expected)) {
+            log_error("await net.write expects a [const u8] byte slice");
+            return nullptr;
+        }
+    }
+    auto until = check_expression(call->arguments.back().get());
+    if (!connection || !until || !key || !deadline || !payload || !connection->equals(*key) ||
+        !until->equals(*deadline)) {
+        log_error(writing
+                      ? "await net.write expects net.ConnectionKey, [const u8] and time.Deadline"
+                      : "await net.read expects net.ConnectionKey and time.Deadline");
         return nullptr;
     }
-    recording->read_awaits.insert(expression);
-    return std::make_shared<ResultType>(chunk);
+    recording->io_awaits.emplace(expression, writing ? AwaitKind::Write : AwaitKind::Read);
+    return std::make_shared<ResultType>(payload);
 }

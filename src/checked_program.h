@@ -136,6 +136,8 @@ struct ResolvedSymbol {
     bool is_mutable;
     SourceSpan span;
 };
+enum class AwaitKind { Read, Write };
+
 struct SemanticData {
     std::unordered_map<const CasePattern *, ConstantValue> case_values;
     std::unordered_map<const Node *, uint64_t> selection_domains;
@@ -175,7 +177,7 @@ struct SemanticData {
     std::unordered_map<const CallExpression *, SymbolId> schedules;
     std::unordered_set<const CallExpression *> collections;
     std::unordered_set<const CallExpression *> cancellations;
-    std::unordered_set<const AwaitExpression *> read_awaits;
+    std::unordered_map<const AwaitExpression *, AwaitKind> io_awaits;
     std::unordered_set<SymbolId> spawnable_functions;
     std::unordered_map<const SpawnExpression *, SymbolId> worker_launches;
     std::unordered_map<const CallExpression *, const Identifier *> worker_joins;
