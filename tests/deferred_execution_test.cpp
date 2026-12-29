@@ -125,13 +125,16 @@ TEST_F(DeferredExecutionTest, RejectsBorrowedFramesAndInvalidCollection) {
         return use(p);
     })",
            "live across await");
+    // A borrow created after a successful read must not cross the next suspension.
     reject(R"(def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> result<u32> {
         def a: result<net.ReadChunk> = await net.read(k,d);
         if a.erroneous { return a.error; }
+        def mut local: u32 = 4;
+        def p: &const u32 = &local;
         def b: result<net.ReadChunk> = await net.read(k,d);
-        if b.erroneous { return b.error; } return 0;
+        if b.erroneous { return b.error; } return use(p);
     })",
-           "one lexical await");
+           "live across await");
     reject(R"(def deferred bad(k: net.ConnectionKey, d: u64) -> result<net.ReadChunk> {
         return await net.read(k,d);
     })",

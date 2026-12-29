@@ -11,7 +11,8 @@ and native builds. A successful spawn creates a joinable OS thread. The verifier
 branches and loops. Every returning success path must transfer the handle once
 and join it once. A worker returning `result<u32>` gives the caller one
 `result<u32>` at join. Local fixed arrays can transfer and join handles at constant indices or in
-counted loops. The embedded executor also supports checked scheduling and one suspension point per deferred entry.
+counted loops. A deferred function can suspend at multiple TCP reads, including
+reads in branches and loops. Each task has at most one pending read at a time.
 [Roadmap](roadmap-0.4.0.md#milestone-1--freeze-the-concurrency-contract-spec-040)
 
 ## Who runs a call?
@@ -283,16 +284,39 @@ slot on the supported 64-bit targets. The separate frame-byte budget covers
 the aligned argument, spill and completion storage. Admission briefly needs a
 second copy of the admitted frame while transferring it to the executor.
 
-A deferred function supports one lexical `await net.read(key, deadline)`. A loop
-can execute that same await repeatedly. Each read gets a fresh chunk. An
-immediately available reply queues the continuation at the FIFO tail so other
-ready tasks can run. Immutable transfer-safe arguments live in the captured
-argument record. The compiler reserves aligned frame storage for live native
-scalars and private, transfer-safe locals, including mutable counters. The same
-lifetime checks apply to straight-line code, branches and loops. Escaping local
-addresses and borrowed values live across the await are rejected. A Gloin driver must explicitly check admission and
-transfer each successful handle exactly once. `drive_and_join` consumes it on
-the same executor. The native driver supports one pending read per registered connection and polls all pending reads against their original deadlines.
+Each `await net.read(key, deadline)` requests one read. A task may read another
+connection next, revisit a read in a loop, or skip a read in a branch. Even an
+immediate reply queues the continuation at the FIFO tail so other ready tasks
+get a turn. Each read gets a fresh chunk. Reuse an absolute deadline to share
+one time budget across several reads.
+
+```gloin
+def deferred combined_size(a: net.ConnectionKey, b: net.ConnectionKey, until: time.Deadline) -> result<u64> {
+    def first: result<net.ReadChunk> = await net.read(a, until);
+    if first.erroneous { return first.error; }
+
+    def second: result<net.ReadChunk> = await net.read(b, until);
+    if second.erroneous { return second.error; }
+
+    return first.value.count + second.value.count;
+}
+```
+
+The frame keeps the first result until the task can use it after the second
+read. On these targets that result takes 296 bytes. Keeping only an extracted
+`net.ReadChunk` takes 264 bytes. Saving only a byte count needs a `u64`.
+The executor charges the full aligned frame on admission, including storage
+for values live across any suspension. A value live across multiple reads
+occupies one field. With two or more read sites the frame also stores a
+32-bit resume index. A loop with a single site needs no index.
+
+Immutable transfer-safe arguments live in the captured argument record.
+Live native scalars and private, transfer-safe locals, including mutable
+counters, follow the same checks in straight-line code, branches and loops.
+Escaping local addresses and borrowed values live across an await are rejected.
+The driver checks admission and transfers each successful handle exactly once.
+`drive_and_join` consumes it on the scheduling executor. The native driver
+allows one pending read per connection and polls each against its own deadline.
 
 ### Opening and closing an executor from Gloin
 
@@ -321,7 +345,9 @@ retry. Reusing a socket slot issues a fresh key.
 The [two-connection driver](../tests/fixtures/executor/two_connections.gloin)
 opens the listener, both clients and executor from Gloin. A queued marker lets
 it confirm that both reads are pending. It sends B, joins B, and only then
-sends A. Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
+sends A. It also cancels a task at its second read and interleaves two instances
+of one function that take different branches before a loop.
+Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
 
 `exec.cancel(handle)` requests cancellation on the scheduling executor. The owner
 still collects the handle exactly once. Repeating the request is harmless.

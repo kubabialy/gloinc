@@ -109,6 +109,10 @@ modules (SPEC-029). The CLI also exercises `core_counter.gloin`, `hello_world.gl
 The [two-connection executor fixture](fixtures/executor/two_connections.gloin) runs from
 a Gloin entry point in JIT and native O0/O2. It opens two loopback connections,
 parks both readers and verifies that B completes before A receives its byte.
+It checks preservation of a previous reply, cancellation at the second read,
+connection reuse, and independent resume positions for two tasks taking
+different paths through three read sites. Zero-duration deadlines exercise
+timeouts without sleeps.
 
 ## Running and inspecting tests
 

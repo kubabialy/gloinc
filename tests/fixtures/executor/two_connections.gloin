@@ -154,6 +154,105 @@ def fragmented(exec: &const task.Executor, key: net.ConnectionKey, peer: &net.So
     return marked && sent && sample.value == 12450;
 }
 
+// The first owned reply and a private counter must survive the second wait.
+def deferred read_both(a: net.ConnectionKey, b: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
+    def mut remaining: u64 = 2;
+
+    def first: result<net.ReadChunk> = await net.read(a, deadline);
+    if first.erroneous { return first.error; }
+    if first.value.count != 1 { return error("expected a byte on A"); }
+
+    remaining = remaining - first.value.count;
+
+    def second: result<net.ReadChunk> = await net.read(b, deadline);
+    if second.erroneous { return second.error; }
+    if second.value.count != remaining { return error("expected a byte on B"); }
+
+    return first.value.bytes[0] - second.value.bytes[0];
+}
+
+def sequential(exec: &const task.Executor, a: net.ConnectionKey, b: net.ConnectionKey,
+    left: &net.Socket, right: &net.Socket, deadline: time.Deadline, cancel: bool) -> bool {
+    if !send_byte(left, 91) { return false; }
+
+    def started: result<task.Deferred<u8>> = schedule(exec, read_both(a, b, deadline));
+    if started.erroneous { return false; }
+
+    def reader: task.Deferred<u8> = started.value;
+    // One FIFO turn consumes A. The next one must suspend on B.
+    def ready: bool    = parked(exec) && parked(exec);
+    def mut sent: bool = true;
+
+    if cancel {
+        exec.cancel(reader);
+    } else {
+        sent = send_byte(right, 49);
+    }
+
+    def value: result<u8> = exec.drive_and_join(reader);
+    if value.erroneous { return ready && cancel && value.error.code == status.CANCELLED; }
+
+    return ready && sent && !cancel && value.value == 42;
+}
+
+// A zero-duration deadline forces a timeout, even with buffered input. The
+// optional prefix makes two instances resume at different sites in the FIFO.
+def deferred routed(key: net.ConnectionKey, deadline: time.Deadline, expired: time.Deadline, prefix: bool) -> result<u64> {
+    def mut total: u64 = 0;
+
+    if prefix {
+        def early: result<net.ReadChunk> = await net.read(key, expired);
+        if !early.erroneous { return error("expired read consumed a byte"); }
+        if early.error.code != status.TIMED_OUT { return early.error; }
+
+        total = 10;
+    }
+
+    def read: result<net.ReadChunk> = await net.read(key, deadline);
+    if read.erroneous { return read.error; }
+
+    def saved: net.ReadChunk = read.value;
+
+    for def mut i: u64 = 0; i < 2; i = i + 1 {
+        def late: result<net.ReadChunk> = await net.read(key, expired);
+        if !late.erroneous { return error("expected timeout"); }
+        if late.error.code != status.TIMED_OUT { return late.error; }
+
+        total = total + saved.count;
+    }
+
+    return total;
+}
+
+def interleave(exec: &const task.Executor, a: net.ConnectionKey, b: net.ConnectionKey,
+    deadline: time.Deadline, expired: time.Deadline) -> bool {
+    def one: result<task.Deferred<u64>> = schedule(exec, routed(a, deadline, expired, true));
+    if one.erroneous { return false; }
+
+    def first: task.Deferred<u64>       = one.value;
+    def two: result<task.Deferred<u64>> = schedule(exec, routed(b, deadline, expired, false));
+
+    if two.erroneous {
+        exec.cancel(first);
+
+        def drained: result<u64> = exec.drive_and_join(first);
+        if drained.erroneous { return false; }
+
+        return false;
+    }
+
+    def second: task.Deferred<u64> = two.value;
+    def left: result<u64>          = exec.drive_and_join(first);
+    def mut matched: bool          = false;
+
+    if !left.erroneous { matched = left.value == 12; }
+
+    def right: result<u64> = exec.drive_and_join(second);
+    if right.erroneous { return false; }
+
+    return matched && right.value == 2;
+}
+
 def connect_client(peer: &net.Socket, address: net.Address) -> bool {
     def started: result<bool> = peer.connect(address);
     if started.erroneous { return false; }
@@ -199,6 +298,9 @@ def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, 
     def until: result<time.Deadline> = time.Deadline.after(now.value, time.Duration { nanoseconds: 2000000000 });
     if until.erroneous { return 15; }
 
+    def expired: result<time.Deadline> = time.Deadline.after(now.value, time.Duration { nanoseconds: 0 });
+    if expired.erroneous { return 32; }
+
     def l: result<net.ConnectionKey> = accept_client(listener, exec);
     if l.erroneous { return 16; }
 
@@ -215,6 +317,14 @@ def serve(exec: &const task.Executor, listener: &net.Socket, left: &net.Socket, 
     def b: net.ConnectionKey = r.value;
     def fragmented_ok: bool  = fragmented(exec, a, left, until.value);
     def mut code: i32        = exchange(exec, a, b, left, right, until.value, 0);
+
+    if code == 0 && !sequential(exec, a, b, left, right, until.value, true) { code = 30; }
+    if code == 0 && !sequential(exec, a, b, left, right, until.value, false) { code = 31; }
+    if code == 0 {
+        if !send_byte(left, 1) || !send_byte(right, 2) || !interleave(exec, a, b, until.value, expired.value) {
+            code = 33;
+        }
+    }
 
     if code == 0 { code = exchange(exec, a, b, left, right, until.value, 1); }
     if code == 0 { code = exchange(exec, a, b, left, right, until.value, 2); }
