@@ -549,17 +549,109 @@ TEST(ExecutorRuntimeTest, ClockFailureRetiresWatchesAndTheNextReadCanRearm) {
     EXPECT_EQ(collect_io(driver, third), 'C');
 }
 
+TEST(ExecutorRuntimeTest, FrameIoRejectsPaddingOverflowAndEmptyReadBeforeTouchingSocket) {
+    Peer peer;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
+    Driver driver(1, 1024, std::exchange(peer.sockets[0], -1));
+    struct Args {
+        IoRequest range;
+        int32_t step;
+    };
+    auto issue = [](const void *input, void *out, void *, IoRequest *req,
+                    const IoReply *reply) -> int32_t {
+        if (!reply) {
+            const auto &args = *static_cast<const Args *>(input);
+            *req = args.range;
+            return args.step;
+        }
+        *static_cast<int *>(out) =
+            reply->failed ? -reply->code : static_cast<int>(reply->value.count);
+        return step_complete;
+    };
+    auto transfer = [&](int32_t step, uint64_t offset, uint64_t size) {
+        Args args{{driver.connection_key(), 0, UINT64_MAX, size, offset}, step};
+        gloin::workers::Launch launch{};
+        driver.schedule(&launch, issue, &args, sizeof(args), 257, sizeof(int));
+        EXPECT_FALSE(launch.failed);
+        return collect_io(driver, launch);
+    };
+    ASSERT_EQ(send(peer.sockets[1], "A", 1, 0), 1);
+    for (auto step : {step_read_into, step_write}) {
+        EXPECT_EQ(transfer(step, 256, 2), -GLOIN_STD_INVALID);
+        EXPECT_EQ(transfer(step, 258, 0), -GLOIN_STD_INVALID);
+        EXPECT_EQ(transfer(step, UINT64_MAX, 2), -GLOIN_STD_INVALID);
+        EXPECT_EQ(transfer(step, 1, UINT64_MAX), -GLOIN_STD_INVALID);
+    }
+    EXPECT_EQ(transfer(step_read_into, 0, 0), -GLOIN_STD_INVALID);
+    EXPECT_EQ(transfer(step_write, 257, 0), 0);
+    EXPECT_EQ(
+        collect_io(driver, start_io(driver, read_byte, {driver.connection_key(), 0, UINT64_MAX})),
+        'A');
+    uint8_t byte;
+    EXPECT_EQ(recv(peer.sockets[1], &byte, 1, MSG_DONTWAIT), -1);
+    EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+}
+
+TEST(ExecutorRuntimeTest, PendingFrameReadPreservesGuardsAndShortReadTail) {
+    Peer peer;
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
+    Driver driver(2, 8192, std::exchange(peer.sockets[0], -1));
+    auto read = [](const void *input, void *out, void *saved, IoRequest *req,
+                   const IoReply *reply) -> int32_t {
+        auto *data = static_cast<uint8_t *>(saved);
+        if (!reply) {
+            std::fill_n(data, 4098, 0xcc);
+            *req = {*static_cast<const uint64_t *>(input), 0, UINT64_MAX, 4096, 1};
+            return step_read_into;
+        }
+        EXPECT_FALSE(reply->failed);
+        EXPECT_EQ(data[0], 0xcc);
+        for (size_t i = 1; i < 4098; ++i)
+            EXPECT_EQ(data[i], i <= reply->value.count ? 0x37 : 0xcc);
+        *static_cast<int *>(out) = static_cast<int>(reply->value.count);
+        return step_complete;
+    };
+    uint64_t key = driver.connection_key();
+    gloin::workers::Launch launch{};
+    driver.schedule(&launch, read, &key, sizeof(key), 4098, sizeof(int));
+    ASSERT_FALSE(launch.failed);
+    drive_marker(driver);
+    std::array<uint8_t, 1025> bytes;
+    bytes.fill(0x37);
+    ASSERT_EQ(send(peer.sockets[1], bytes.data(), bytes.size(), 0), bytes.size());
+    EXPECT_EQ(collect_io(driver, launch), bytes.size());
+    ASSERT_EQ(shutdown(peer.sockets[1], SHUT_WR), 0);
+    driver.schedule(&launch, read, &key, sizeof(key), 4098, sizeof(int));
+    ASSERT_FALSE(launch.failed);
+    EXPECT_EQ(collect_io(driver, launch), 0);
+}
+
 TEST(ExecutorRuntimeTest, PendingWriteAllowsReadingAndResumesOnlyAfterPeerDrains) {
     Peer peer;
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
     size_t queued = 0;
     ASSERT_NO_FATAL_FAILURE(fill_sender(peer.sockets[0], queued));
-    Driver driver(3, 1024, std::exchange(peer.sockets[0], -1));
+    Driver driver(3, 4096, std::exchange(peer.sockets[0], -1));
     uint64_t now;
     int32_t os;
     ASSERT_EQ(gloin_time_monotonic(&now, &os), GLOIN_STD_OK);
     IoRequest req{driver.connection_key(), now, now + 5000000000, 1};
-    auto writer = start_io(driver, write_byte, req);
+    auto send_range = [](const void *input, void *out, void *saved, IoRequest *request,
+                         const IoReply *reply) -> int32_t {
+        if (!reply) {
+            *request = *static_cast<const IoRequest *>(input);
+            request->offset = 23;
+            request->size = 1024;
+            std::fill_n(static_cast<uint8_t *>(saved) + 23, 1024, 0xa7);
+            return step_write;
+        }
+        *static_cast<int *>(out) =
+            reply->failed ? -reply->code : static_cast<int>(reply->value.count);
+        return step_complete;
+    };
+    gloin::workers::Launch writer{};
+    driver.schedule(&writer, send_range, &req, sizeof(req), 1047, sizeof(int));
+    ASSERT_FALSE(writer.failed);
     auto reader = start_io(driver, read_byte, req);
     // Both directions are pending by the time the duplicate runs.
     EXPECT_EQ(collect_io(driver, start_io(driver, write_byte, req)), -GLOIN_STD_IN_PROGRESS);
@@ -573,9 +665,10 @@ TEST(ExecutorRuntimeTest, PendingWriteAllowsReadingAndResumesOnlyAfterPeerDrains
             break;
         queued -= n;
     }
-    EXPECT_EQ(collect_io(driver, writer), 1);
-    EXPECT_EQ(recv(peer.sockets[1], drain.data(), drain.size(), MSG_DONTWAIT), 1);
-    EXPECT_EQ(drain[0], 0xa7);
+    EXPECT_EQ(collect_io(driver, writer), 1024);
+    ASSERT_EQ(recv(peer.sockets[1], drain.data(), drain.size(), MSG_DONTWAIT), 1024);
+    EXPECT_TRUE(
+        std::all_of(drain.begin(), drain.begin() + 1024, [](uint8_t b) { return b == 0xa7; }));
     EXPECT_EQ(driver.close_connection(req.connection), GLOIN_STD_OK);
     EXPECT_TRUE(driver.empty());
 }

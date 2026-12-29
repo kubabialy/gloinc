@@ -4,19 +4,19 @@
 
 namespace gloin::tasks {
 inline constexpr uint64_t io_capacity = 256;
-inline constexpr int32_t step_complete = 0, step_read = 1, step_write = 2;
+inline constexpr int32_t step_complete = 0, step_read = 1, step_write = 2, step_read_into = 3;
 
-// A write snapshots write_size bytes into the prefix of this task's saved
-// storage before returning to the driver. No borrowed address crosses the ABI.
+// step_read returns an owned ReadChunk. step_read_into and step_write use a
+// checked byte range in this task's saved storage, never a borrowed address.
 struct IoRequest {
     uint64_t connection, start, end;
-    uint64_t write_size = 0;
+    uint64_t size = 0, offset = 0;
 };
 struct ReadChunk {
     uint64_t count;
     std::array<uint8_t, io_capacity> bytes;
 };
-// Reads return bytes and a count. Writes return only the count.
+// Only step_read uses the inline bytes. Frame I/O returns just the count.
 struct IoReply {
     uint8_t failed;
     ReadChunk value;

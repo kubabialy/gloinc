@@ -478,7 +478,7 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
         auto until = write ? write.getDeadline() : read.getDeadline();
         auto instant = record(b, {b.getI64Type()});
         auto deadline = record(b, {instant, instant});
-        auto request = record(b, {instant, deadline, b.getI64Type()});
+        auto request = record(b, {instant, deadline, b.getI64Type(), b.getI64Type()});
         Value req = b.create<LLVM::ZeroOp>(wloc, request);
         req = b.create<LLVM::InsertValueOp>(wloc, req, as_layout(b, wloc, connection, instant),
                                             ArrayRef<int64_t>{0});

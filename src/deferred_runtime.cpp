@@ -18,8 +18,9 @@ thread_local Driver *active;
 thread_local std::unique_ptr<Driver> owned;
 std::atomic<uint64_t> next_key{1};
 constexpr size_t alignment = alignof(std::max_align_t);
-static_assert(sizeof(IoRequest) == 32 && offsetof(IoRequest, start) == 8 &&
-              offsetof(IoRequest, end) == 16 && offsetof(IoRequest, write_size) == 24);
+static_assert(sizeof(IoRequest) == 40 && offsetof(IoRequest, start) == 8 &&
+              offsetof(IoRequest, end) == 16 && offsetof(IoRequest, size) == 24 &&
+              offsetof(IoRequest, offset) == 32);
 static_assert(sizeof(ReadChunk) == 264 && offsetof(ReadChunk, bytes) == 8);
 static_assert(sizeof(IoReply) == 296 && offsetof(IoReply, value) == 8 &&
               offsetof(IoReply, message) == 272 && offsetof(IoReply, length) == 280 &&
@@ -52,10 +53,11 @@ struct Driver::Record {
     Wake wake;
     Connection *connection = nullptr;
     size_t deadline_index = 0;
-    size_t args, saved, output, result_size;
+    size_t args, saved, saved_size, output, result_size;
     IoRequest request;
-    const uint8_t *write_data = nullptr;
+    uint8_t *buffer = nullptr;
     IoReply reply;
+    bool writing = false;
     bool resumed = false;
     bool finished = false;
     bool cancelled = false;
@@ -186,6 +188,7 @@ void Driver::schedule(workers::Launch *out, Step step, const void *args, size_t 
     record->task = task;
     record->args = arguments;
     record->saved = arguments + (args_size + alignment - 1) / alignment * alignment;
+    record->saved_size = saved_size;
     record->output = output;
     record->result_size = result_size;
     *out = {0, record, nullptr, 0, 0, 0};
@@ -198,29 +201,27 @@ bool Driver::try_io(Record &r, Connection *c) {
     int32_t os = 0;
     if (!c)
         fail(r.reply, "invalid executor connection", GLOIN_STD_CLOSED);
-    else if (auto *pending = c->pending(r.write_data != nullptr); pending && pending != &r)
-        fail(r.reply, r.write_data ? "write already pending" : "read already pending",
+    else if (auto *pending = c->pending(r.writing); pending && pending != &r)
+        fail(r.reply, r.writing ? "write already pending" : "read already pending",
              GLOIN_STD_IN_PROGRESS);
     else if (auto status = gloin_time_monotonic(&now, &os))
         fail(r.reply, "clock read failed", status, os);
     else if (now < req.start || req.end < req.start)
-        fail(r.reply, r.write_data ? "invalid write deadline" : "invalid read deadline",
+        fail(r.reply, r.writing ? "invalid write deadline" : "invalid read deadline",
              GLOIN_STD_INVALID);
     else if (now >= req.end)
-        fail(r.reply, r.write_data ? "write deadline expired" : "read deadline expired",
+        fail(r.reply, r.writing ? "write deadline expired" : "read deadline expired",
              GLOIN_STD_TIMED_OUT);
     else {
-        if (r.write_data && !req.write_size)
+        if (r.writing && !req.size)
             return true;
         auto &value = r.reply.value;
-        const auto code =
-            r.write_data
-                ? gloin_net_send(c->fd, r.write_data, req.write_size, &value.count, &os)
-                : gloin_net_recv(c->fd, value.bytes.data(), value.bytes.size(), &value.count, &os);
+        const auto code = r.writing ? gloin_net_send(c->fd, r.buffer, req.size, &value.count, &os)
+                                    : gloin_net_recv(c->fd, r.buffer, req.size, &value.count, &os);
         if (code == GLOIN_STD_WOULD_BLOCK)
             return false;
         if (code != GLOIN_STD_OK && code != GLOIN_STD_EOF)
-            fail(r.reply, r.write_data ? "socket write failed" : "socket read failed", code, os);
+            fail(r.reply, r.writing ? "socket write failed" : "socket read failed", code, os);
     }
     return true;
 }
@@ -244,17 +245,23 @@ Continuation Driver::run(void *frame, Wake wake) noexcept {
         return {};
     }
     r->resumed = true;
-    r->reply = {}; // Every short read owns a fresh, zero-filled chunk.
-    if (operation != step_read && operation != step_write)
-        std::abort();
-    r->write_data = nullptr;
-    if (operation == step_write) {
-        if (r->request.write_size > io_capacity || r->request.write_size > r->output - r->saved) {
-            fail(r->reply, "invalid deferred write size", GLOIN_STD_INVALID);
+    r->reply = {}; // Every compact read owns a fresh, zero-filled chunk.
+    r->writing = operation == step_write;
+    auto &req = r->request;
+    if (operation == step_read) {
+        r->buffer = r->reply.value.bytes.data();
+        req.size = r->reply.value.bytes.size();
+    } else if (r->writing || operation == step_read_into) {
+        // Check before pointer arithmetic. Alignment padding and the completion
+        // slot are outside the saved region, even for an otherwise valid offset.
+        if (req.offset > r->saved_size || req.size > r->saved_size - req.offset ||
+            (!r->writing && !req.size)) {
+            fail(r->reply, "invalid deferred buffer range", GLOIN_STD_INVALID);
             return {run, true};
         }
-        r->write_data = reinterpret_cast<const uint8_t *>(data + r->saved);
-    }
+        r->buffer = reinterpret_cast<uint8_t *>(data + r->saved + req.offset);
+    } else
+        std::abort();
     auto *connection = r->driver->lookup(r->request.connection);
     if (r->driver->try_io(*r, connection))
         return {run, true};
@@ -289,7 +296,7 @@ void Driver::repair_deadline(size_t index) {
 }
 
 bool Driver::park(Record &r, Connection &c) {
-    const bool writing = r.write_data != nullptr;
+    const bool writing = r.writing;
     const unsigned before = c.interests();
     const unsigned after = before | (writing ? Readiness::write : Readiness::read);
     if (int os = readiness.update(c.fd, c.key, before, after)) {
@@ -308,7 +315,7 @@ bool Driver::park(Record &r, Connection &c) {
 void Driver::wake_pending(Record &r) {
     auto &c = *r.connection;
     const unsigned before = c.interests();
-    c.pending(r.write_data != nullptr) = nullptr;
+    c.pending(r.writing) = nullptr;
     r.connection = nullptr;
     const size_t index = r.deadline_index;
     deadlines[index] = deadlines.back();
@@ -330,7 +337,7 @@ void Driver::wake_pending(Record &r) {
 void Driver::fail_pending(int32_t code, int32_t os) {
     readiness.reset();
     for (auto *r : deadlines) {
-        r->connection->pending(r->write_data != nullptr) = nullptr;
+        r->connection->pending(r->writing) = nullptr;
         r->connection = nullptr;
         fail(r->reply, "executor readiness wait failed", code, os);
         if (!executor.wake(r->wake))
@@ -380,7 +387,7 @@ void Driver::wait_io(bool idle) {
     }
     while (!deadlines.empty() && now >= deadlines.front()->request.end) {
         auto &r = *deadlines.front();
-        fail(r.reply, r.write_data ? "write deadline expired" : "read deadline expired",
+        fail(r.reply, r.writing ? "write deadline expired" : "read deadline expired",
              GLOIN_STD_TIMED_OUT);
         wake_pending(r);
     }

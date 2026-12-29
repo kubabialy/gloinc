@@ -292,10 +292,13 @@ tracks readiness independently in each direction. A second
 operation in a busy direction fails with `IN_PROGRESS`. Closing the connection
 wakes both slots. Cancellation retires just the cancelled task's operation.
 
-The bridge reserves a 32-byte request and a 296-byte reply plus bookkeeping per configured
+The bridge reserves a 40-byte request and a 296-byte reply plus bookkeeping per configured
 slot on the supported 64-bit targets. The separate frame-byte budget covers
 the aligned argument, spill and completion storage. Admission briefly needs a
 second copy of the admitted frame while transferring it to the executor.
+The native adapter can identify a range of saved storage by byte offset and
+length. The driver validates both against the exact saved size before touching
+the socket. Padding and completion storage are outside the range.
 
 Each `suspend net.read(key, deadline)` requests one read. A task may read another
 connection next, revisit a read in a loop, or skip a read in a branch. Even an
