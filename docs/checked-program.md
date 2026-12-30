@@ -104,6 +104,8 @@ identity and no layout. Only a nullable pointer may name it directly.
 The checked type retains that identity through calls, storage and generic
 specialization. Pointer conversion can add read-only access. It cannot
 change the handle type. Dereference, field access and offsets are rejected.
+For comparisons such as `files[i] == null`, the array or slice element
+supplies the pointer type. The subscript is evaluated and checked once.
 
 Every non-void function definition must return a matching value on all structurally reachable
 paths. Void functions allow bare returns and fallthrough, which codegen turns

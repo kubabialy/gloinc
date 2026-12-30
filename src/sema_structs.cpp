@@ -575,6 +575,14 @@ std::shared_ptr<Type> Sema::expression_type_hint(const Expression *expression) {
     if (const auto *identifier = dynamic_cast<const Identifier *>(expression)) {
         if (auto *symbol = current_scope->resolve(identifier->value))
             return symbol->type;
+    } else if (const auto *index = dynamic_cast<const IndexExpression *>(expression)) {
+        // A comparison with null needs the element's pointer identity. Leave
+        // subscript evaluation and bounds checks to the ordinary index path.
+        auto base = expression_type_hint(index->left.get());
+        if (auto array = std::dynamic_pointer_cast<ArrayType>(base))
+            return array->element;
+        if (auto slice = std::dynamic_pointer_cast<SliceType>(base))
+            return slice->element;
     } else if (const auto *prefix = dynamic_cast<const PrefixExpression *>(expression)) {
         if (prefix->op == "*") {
             if (auto pointer = std::dynamic_pointer_cast<PointerType>(
