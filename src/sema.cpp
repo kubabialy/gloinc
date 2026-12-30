@@ -1,5 +1,6 @@
 #include "sema.h"
 #include "ast_clone.h"
+#include "c_abi.h"
 #include "operators.h"
 #include <charconv>
 #include <iostream>
@@ -603,8 +604,7 @@ std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *f
     if (func_def->is_extern_c) {
         const auto id = recording->bindings.at(func_def->name.get());
         const auto &signature = recording->symbols.at(id);
-        if (sym.name == "main" || sym.name == "malloc" || sym.name == "free" ||
-            sym.name.starts_with("gloin_") || sym.name.starts_with("_mlir_")) {
+        if (gloin::ffi::reserved(sym.name)) {
             log_error("Reserved C symbol '" + sym.name + "'");
             return nullptr;
         }

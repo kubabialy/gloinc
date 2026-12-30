@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1324 tests on Linux** and **1325 on Apple Silicon macOS**.
+CTest discovers **1325 tests on Linux** and **1326 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -28,7 +28,7 @@ CTest discovers **1324 tests on Linux** and **1325 on Apple Silicon macOS**.
 | ContinueTest | 8 |
 | BreakTest | 9 |
 | SelectionTest | 7 |
-| LoweringTest | 91 |
+| LoweringTest | 92 |
 | SemaTest | 9 |
 | SemaAsyncTest | 4 |
 | MLIRSetup | 4 |

@@ -103,7 +103,10 @@ cannot express that change. The initializer is stored after this operation.
 On Apple Silicon and Linux x86-64, 8- and 16-bit integers carry
 `llvm.signext` or `llvm.zeroext` on both declarations and call sites. Linux
 ARM64 leaves the upper bits unspecified. Imported floating-point results
-pass through `gloin.require_finite` immediately after the call. Executable
+pass through `gloin.require_finite` immediately after the call. Verification
+checks the import marker, allowed types, symbol names, direct uses and matching
+extension attributes before and after lowering. LLVM declarations must have
+external linkage, C calling convention and a fixed argument list. Executable
 reachability removes imports used only by unreachable functions.
 
 Endian-qualified scalars remain numeric SSA values; scalar memory and aggregate

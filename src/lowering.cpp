@@ -1,5 +1,6 @@
 #include "lowering.h"
 #include "aggregate_representation.h"
+#include "c_abi.h"
 #include "compilation_timings.h"
 #include "deferred_lowering.h"
 #include "dialect/GloinDialect.h"
@@ -2293,6 +2294,8 @@ bool verify_module(mlir::ModuleOp module, Diagnostics &diagnostics,
         result = gloin::verifyThreadOwnership(module);
     if (mlir::succeeded(result))
         result = gloin::tasks::verify(module);
+    if (mlir::succeeded(result))
+        result = gloin::ffi::verify(module);
     if (mlir::failed(result) && !diagnostics.has_errors())
         record_error(diagnostics, DiagnosticStage::Verification, module.getLoc(),
                      "Module verification failed", source);
@@ -2349,7 +2352,8 @@ mlir::OwningOpRef<mlir::ModuleOp> lower_to_llvm(mlir::OwningOpRef<mlir::ModuleOp
     if (mlir::failed(passes.run(*module)) ||
         (preserve_padding && mlir::failed(preserve_aggregate_bytes(*module))) ||
         !check_legality(*module, true) ||
-        mlir::failed(mlir::verify(*module)) || diagnostics.has_errors()) {
+        mlir::failed(mlir::verify(*module)) || mlir::failed(gloin::ffi::verify(*module)) ||
+        diagnostics.has_errors()) {
         if (!diagnostics.has_errors())
             record_error(diagnostics, DiagnosticStage::Lowering, module->getLoc(),
                          "LLVM lowering failed", source);

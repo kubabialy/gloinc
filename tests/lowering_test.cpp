@@ -89,6 +89,41 @@ TEST(LoweringTest, CImportsExportMatchingNarrowAttributesOnDeclarationsAndCalls)
     }
 }
 
+TEST(LoweringTest, CImportsRejectForgedDeclarationsAndInconsistentCallAttributes) {
+    mlir::MLIRContext context;
+    for (const auto *declaration :
+         {"func.func private @bad(i1) attributes {gloin.extern_c}",
+          "func.func @bad() attributes {gloin.extern_c} { return }",
+          "llvm.func @bad(i32, ...) attributes {gloin.extern_c}",
+          "llvm.func @bad(!llvm.ptr<1>) attributes {gloin.extern_c}",
+          "llvm.func @malloc(i64) -> !llvm.ptr attributes {gloin.extern_c}",
+          "llvm.func @bad() -> !llvm.struct<(i32, i32)> attributes {gloin.extern_c}"}) {
+        SCOPED_TRACE(declaration);
+        auto module = parse(context, std::string("module { ") + declaration + " }");
+        ASSERT_TRUE(module);
+        Diagnostics diagnostics;
+        EXPECT_FALSE(verify_module(*module, diagnostics));
+        EXPECT_NE(render(diagnostics).find("C import"), std::string::npos) << render(diagnostics);
+    }
+
+    for (auto mode : {CompilationOutput::HighLevel, CompilationOutput::LLVM}) {
+        auto compiled = compile_source(R"(def extern "C" take(x: i8) -> void;
+                                         def use() -> void { take(-1); })",
+                                       "call.gloin", context, CompilationMode::Module, mode);
+        ASSERT_TRUE(compiled.success()) << render(*compiled.diagnostics);
+        mlir::Builder b(&context);
+        auto different = b.getDictionaryAttr({b.getNamedAttr("llvm.zeroext", b.getUnitAttr())});
+        compiled.module->walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir::func::CallOp, mlir::LLVM::CallOp>(op))
+                op->setAttr("arg_attrs", b.getArrayAttr({different}));
+        });
+        Diagnostics diagnostics;
+        EXPECT_FALSE(verify_module(*compiled.module, diagnostics));
+        EXPECT_NE(render(diagnostics).find("matching ABI attributes"), std::string::npos)
+            << render(diagnostics);
+    }
+}
+
 TEST(LoweringTest, NominalAggregateStorageRejectsForgedElementExtents) {
     mlir::MLIRContext context;
     auto compiled = compile_source(R"(

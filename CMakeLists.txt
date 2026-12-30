@@ -150,6 +150,7 @@ add_library(gloin_backend STATIC
     src/dialect/GloinThreads.cpp
     src/dialect/GloinWorkerSlots.cpp
     src/worker_lowering.cpp
+    src/c_abi.cpp
     src/deferred_lowering.cpp
     src/jit_runner.cpp
     src/native_output.cpp

@@ -321,9 +321,9 @@ mlir::func::FuncOp CodeGen::declare_function(const FunctionDefinition *func_def)
             funcOp->setAttr("gloin.extern_c", builder.getUnitAttr());
             const auto &symbol = checked_data->symbols.at(checked_binding(func_def->name.get()));
             for (auto [index, type] : llvm::enumerate(symbol.parameters))
-                if (auto attr = c_extension(type))
+                if (auto attr = gloin::ffi::extension(type))
                     funcOp.setArgAttr(index, *attr, builder.getUnitAttr());
-            if (auto attr = c_extension(symbol.type))
+            if (auto attr = gloin::ffi::extension(symbol.type))
                 funcOp.setResultAttr(0, *attr, builder.getUnitAttr());
         }
         if (checked_data->deferred_functions.contains(checked_binding(func_def->name.get())))
