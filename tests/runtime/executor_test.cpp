@@ -245,6 +245,32 @@ TEST(ExecutorRuntimeTest, CollectedFramesMatchByAlignedSizeAndClearThePreviousLa
     EXPECT_EQ(probe.calls, 2u);
 }
 
+TEST(ExecutorRuntimeTest, SingleSlotReusesItsLargestFrameAndClearsReexposedBytes) {
+    FrameProbe probe;
+    Executor exec(1, 4 * unit, probe.allocator());
+    auto finish = [](void *, Wake) noexcept -> Continuation { return {}; };
+    std::array<std::byte, 4 * unit> bytes;
+    bytes.fill(std::byte{91});
+    Task task;
+    ASSERT_EQ(exec.schedule(finish, std::span(bytes).first(unit), 0, task), GLOIN_STD_OK);
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    ASSERT_EQ(exec.collect(task, {}), GLOIN_STD_OK);
+    ASSERT_EQ(exec.schedule(finish, bytes, 0, task), GLOIN_STD_OK);
+    ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    ASSERT_EQ(exec.collect(task, {}), GLOIN_STD_OK);
+    EXPECT_EQ(probe.calls, 2u);
+    probe.fail = true;
+    for (size_t size : {unit, size_t{0}, 3 * unit, 4 * unit}) {
+        ASSERT_EQ(exec.schedule_frame(finish, {size, 0, size}, {}, task), GLOIN_STD_OK);
+        EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+        auto result = std::span(bytes).first(size);
+        EXPECT_EQ(exec.collect(task, result), GLOIN_STD_OK);
+        EXPECT_TRUE(std::all_of(result.begin(), result.end(),
+                                [](std::byte b) { return b == std::byte{}; }));
+    }
+    EXPECT_EQ(probe.calls, 2u);
+}
+
 TEST(ExecutorRuntimeTest, IdleFramesYieldBudgetWithoutDisturbingUncollectedTasks) {
     FrameProbe probe;
     Executor exec(3, 6 * unit, probe.allocator());

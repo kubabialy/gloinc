@@ -55,7 +55,9 @@ size_t Executor::available_slot(size_t charge) const {
 }
 
 bool Executor::prepare_frame(Slot &slot, size_t charge) {
-    if (slot.charge == charge) {
+    // A lone slot cannot strand bytes needed by another task. Keep its
+    // largest block, clearing just the range visible to this admission.
+    if (slot.charge == charge || (slots.size() == 1 && slot.charge > charge)) {
         std::memset(slot.frame.get(), 0, charge);
         return true;
     }
@@ -133,7 +135,7 @@ int32_t Executor::schedule_frame(Continuation::Step entry, Layout layout,
     slot.status = GLOIN_STD_OK;
     slot.operation = 0;
     ++slot.generation;
-    used_bytes += charge;
+    used_bytes += slot.charge;
     enqueue(i);
     out = {this, i, slot.generation};
     return GLOIN_STD_OK;
@@ -189,8 +191,7 @@ int32_t Executor::collect(Task task, std::span<std::byte> result) {
         std::memcpy(result.data(),
                     static_cast<const std::byte *>(slot->frame.get()) + slot->result_offset,
                     result.size());
-    // Keep the backing for the next matching task. The next admission
-    // advances the generation and clears the entire aligned block.
+    // Reuse advances the generation and clears the new task's aligned range.
     used_bytes -= slot->charge;
     slot->state = State::empty;
     return slot->status;

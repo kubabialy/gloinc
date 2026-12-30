@@ -269,6 +269,8 @@ alignment unit for an empty frame. Collection leaves the storage in its
 slot for reuse. Admission looks for a free slot with the same aligned
 size, even when the new task has a different layout. An exact match
 leaves the remaining byte budget available for other live tasks.
+With just one slot there is no competing task, so the executor can
+reuse its largest block for every smaller frame as well.
 On a miss the executor prefers a slot without storage. It releases
 idle blocks as needed before allocating, so live and cached storage
 together never exceed the configured frame bytes. Closing the executor
@@ -305,7 +307,7 @@ The bridge reserves a 40-byte request and a 296-byte reply plus bookkeeping per 
 slot on the supported 64-bit targets. The separate frame-byte budget covers
 the aligned header, arguments, spills and completion storage. Before allocating,
 the executor checks the byte ranges, remaining budget and slot availability.
-A matching frame is cleared in full and reused without allocation. A miss
+Reuse clears the new frame's entire aligned range without allocating. A miss
 needs one zeroed allocation. Scheduling copies the record pointer and
 captured arguments directly into the frame. Padding, saved locals and
 result storage start at zero. A capacity failure returns `WOULD_BLOCK`
