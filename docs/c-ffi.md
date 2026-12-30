@@ -16,7 +16,8 @@ def main() -> i32 {
 Save this as `absolute.gloin`. Run `gloinc -o absolute absolute.gloin` and
 `./absolute`. The process exits with 42. The native toolchain supplies libc.
 `--check` and IR inspection need no library. `--emit-object` leaves references
-for a later native link. The JIT currently rejects reachable imports.
+for a later native link. JIT execution requires explicit shared libraries,
+including for functions normally provided by the system.
 
 ## Linking a local package
 
@@ -41,6 +42,27 @@ object, archive or shared library. Files follow the generated object in the
 given order, before the Gloin runtime. The native loader must be able to
 find shared dependencies at run time. The compiler adds no search paths.
 Only link trusted code. A package cannot add linker arguments by itself.
+
+For JIT execution, build the [same C source](../examples/c_ffi/ramp.c) as
+a shared library. On macOS, run
+
+```sh
+cc -dynamiclib examples/c_ffi/ramp.c -o libramp.dylib
+gloinc --jit --link ./libramp.dylib examples/c_ffi/main.gloin
+```
+
+On Linux, run
+
+```sh
+cc -shared -fPIC examples/c_ffi/ramp.c -o libramp.so
+gloinc --jit --link ./libramp.so examples/c_ffi/main.gloin
+```
+
+The JIT opens the named files locally and looks up each retained C import
+in command-line order. The first successful lookup wins. The platform loader
+can also find symbols in a library's dependencies. A missing symbol fails
+before Gloin `main` runs. Library initializers can run during loading. See
+the [JIT contract](jit.md#c-imports) for embedding and lifetime rules.
 
 ## Declaration and ABI
 

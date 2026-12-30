@@ -275,6 +275,32 @@ TEST(JitRunnerTest, InvalidEntrySignaturesFailBeforeInvocation) {
     expect_failure(JitRunner::run(*compiled.module), DiagnosticStage::Execution, "emitted linkage");
 }
 
+TEST(JitRunnerTest, CImportsAreScopedToOneInvocationAndRequireVerifiedDeclarations) {
+    mlir::MLIRContext context;
+    for (auto output : {CompilationOutput::HighLevel, CompilationOutput::LLVM}) {
+        auto compiled =
+            compile_source(R"(def extern "C" probe_u8(x: i8) -> u8;
+            def main() -> i32 { if probe_u8(-128) == 255 { return 42; } return 1; })",
+                           "import.gloin", context, CompilationMode::Executable, output);
+        ASSERT_TRUE(compiled.success()) << render(*compiled.diagnostics);
+        const auto before = print(*compiled.module);
+        auto run_with_library = [&]() {
+            return JitRunner::run(*compiled.module, {}, nullptr, nullptr,
+                                  gloin::workers::default_capacity, {GLOIN_TEST_C_ABI});
+        };
+        expect_value(run_with_library(), 42);
+        expect_failure(JitRunner::run(*compiled.module), DiagnosticStage::Execution,
+                       "Cannot resolve C import 'probe_u8'");
+        expect_value(run_with_library(), 42);
+        EXPECT_EQ(before, print(*compiled.module));
+        auto *fn = compiled.module->lookupSymbol("probe_u8");
+        ASSERT_NE(fn, nullptr);
+        fn->removeAttr("gloin.extern_c");
+        expect_failure(run_with_library(), DiagnosticStage::Execution,
+                       "not supported by the core JIT: probe_u8");
+    }
+}
+
 TEST(JitRunnerTest, ExternalDependenciesFailBeforeInvocation) {
     mlir::MLIRContext context;
     for (const std::string source : {

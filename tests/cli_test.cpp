@@ -84,6 +84,7 @@ class CliTest : public gloin_test::CliFixture {
 TEST_F(CliTest, CImportsLinkIndependentArchiveAndUseLocalPackage) {
     const auto file = c_example();
     expect_success(invoke({"--check", file}), "");
+    expect_run(invoke_raw({"--jit", "--link", GLOIN_TEST_RAMP_SHARED, file}), 0);
     for (const auto *level : {"-O0", "-O2"}) {
         const auto output = directory + "/ramp program";
         auto built = invoke_raw({level, "--link", GLOIN_TEST_RAMP, "-o", output, file});
@@ -111,6 +112,9 @@ TEST_F(CliTest, CImportsMatchThePlatformCCompilerAcrossRegisterAndStackArguments
             return 42;
         }
     )");
+    expect_run(
+        invoke_raw({"--jit", "--link", GLOIN_TEST_RAMP_SHARED, "--link", GLOIN_TEST_C_ABI, file}),
+        42);
     const auto executable = directory + "/probe";
     for (const auto *level : {"-O0", "-O2"}) {
         expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
@@ -121,6 +125,11 @@ TEST_F(CliTest, CImportsMatchThePlatformCCompilerAcrossRegisterAndStackArguments
 TEST_F(CliTest, CImportsTrapOnDiscardedNonfiniteResults) {
     const auto file = source(R"(def extern "C" probe_float(finite: i32) -> f32;
                                 def main() -> i32 { probe_float(0); return 42; })");
+    const auto trapped = invoke_raw({"--jit", "--link", GLOIN_TEST_C_ABI, file});
+    EXPECT_LT(trapped.status, 0) << trapped.err;
+    EXPECT_TRUE(trapped.message.contains("Trace") ||
+                trapped.message.contains("Illegal instruction"))
+        << trapped.message;
     const auto executable = directory + "/probe";
     for (const auto *level : {"-O0", "-O2"}) {
         expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
@@ -133,6 +142,21 @@ TEST_F(CliTest, CImportsTrapOnDiscardedNonfiniteResults) {
         EXPECT_TRUE(message.contains("Trace") || message.contains("Illegal instruction"))
             << message;
     }
+}
+
+TEST_F(CliTest, CImportsRequireExplicitJitLibrariesAndReportMissingSymbolsBeforeMain) {
+    const auto file = source(R"(import "@std";
+        def extern "C" abs(v: i32) -> i32;
+        def main() -> i32 { std.println("entered main"); return abs(-42); })");
+    // abs exists in the process. A source declaration alone must not grant access.
+    expect_error(invoke_raw({"--jit", file}), 1, "Cannot resolve C import 'abs'");
+    expect_error(invoke_raw({"--jit", "--link", directory + "/missing", file}), 1,
+                 "Cannot load JIT shared library");
+    expect_error(invoke_raw({"--jit", "--link", GLOIN_TEST_RAMP, file}), 1,
+                 "Cannot load JIT shared library");
+    const auto missing = invoke_raw({"--run", "--link", GLOIN_TEST_C_ABI, c_example()});
+    expect_error(missing, 1, "Cannot resolve C import 'ramp_open'");
+    EXPECT_NE(missing.err.find("ramp.gloin:1:1:"), std::string::npos) << missing.err;
 }
 
 TEST_F(CliTest, CImportLinkErrorsPreserveInputsAndExistingOutput) {

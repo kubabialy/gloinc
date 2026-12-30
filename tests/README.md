@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1325 tests on Linux** and **1326 on Apple Silicon macOS**.
+CTest discovers **1327 tests on Linux** and **1328 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -45,8 +45,8 @@ CTest discovers **1325 tests on Linux** and **1326 on Apple Silicon macOS**.
 | AsyncTest | 2 |
 | ArrayStringTest | 4 |
 | UnlessTest | 1 |
-| JitRunnerTest | 18 |
-| CliTest | 39 on Linux, 40 on Apple Silicon (includes Mach-O deployment target coverage) |
+| JitRunnerTest | 19 |
+| CliTest | 40 on Linux, 41 on Apple Silicon (includes Mach-O deployment target coverage) |
 | StandardModuleTest | 17 |
 | StandardLibraryTest | 26 |
 | StringLibraryTest | 22 |
@@ -111,6 +111,14 @@ a Gloin entry point in JIT and native O0/O2. It opens two loopback connections,
 parks both readers and verifies that B completes before A receives its byte.
 
 ## Running and inspecting tests
+
+The C import tests exercise declarations, visibility, worker restrictions,
+malformed IR and the platform C ABI. They compare narrow arguments and results,
+register and stack arguments, and discarded nonfinite results against a
+[separately built C library](support/c_abi.c). The [local package](../examples/c_ffi/main.gloin)
+exercises a static archive, a shared library, null handles, failure cleanup
+and byte-buffer guards in native and JIT execution. Filter with
+`ctest --test-dir build -R 'CImport' --output-on-failure`.
 
 `GloinFloatProofSmoke` is written in Gloin. Its semantic driver runs 90 cases
 under native O0, native O2, and JIT: signed zero, subnormal rounding, separate

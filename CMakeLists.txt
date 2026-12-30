@@ -175,6 +175,7 @@ target_link_libraries(gloin_backend PUBLIC
     MLIRExecutionEngineShared
     MLIR
     LLVM
+    ${CMAKE_DL_LIBS}
 )
 
 add_executable(gloinc main.cpp)
@@ -248,6 +249,9 @@ if(BUILD_TESTING)
     target_include_directories(gloin_deferred_peer PRIVATE src)
     list(APPEND GLOIN_TARGETS gloin_deferred_peer)
     add_library(gloin_test_ramp STATIC examples/c_ffi/ramp.c)
+    add_library(gloin_test_ramp_shared SHARED examples/c_ffi/ramp.c)
+    set_target_properties(gloin_test_ramp_shared PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test tools")
     add_library(gloin_test_c_abi SHARED tests/support/c_abi.c)
     # Native probes link by absolute path without adding a test-only rpath.
     if(APPLE)
@@ -257,7 +261,7 @@ if(BUILD_TESTING)
     endif()
     set_target_properties(gloin_test_ramp PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test tools")
-    list(APPEND GLOIN_TARGETS gloin_test_ramp gloin_test_c_abi)
+    list(APPEND GLOIN_TARGETS gloin_test_ramp gloin_test_ramp_shared gloin_test_c_abi)
     add_executable(gloin_test_process tests/support/process_fixture.cpp)
     target_link_libraries(gloin_test_process PRIVATE gloin_runtime)
     target_include_directories(gloin_test_process PRIVATE src)
@@ -349,9 +353,12 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
         tests/support/external_runner.cpp
     )
     add_dependencies(gloinc_test gloin_test_process gloinc gloin_runtime_shared gloin_test_ramp
-        gloin_test_c_abi)
+        gloin_test_ramp_shared gloin_test_c_abi)
+    set_property(SOURCE tests/jit_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "GLOIN_TEST_C_ABI=\"$<TARGET_FILE:gloin_test_c_abi>\"")
     set_property(SOURCE tests/cli_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         "GLOIN_TEST_RAMP=\"$<TARGET_FILE:gloin_test_ramp>\""
+        "GLOIN_TEST_RAMP_SHARED=\"$<TARGET_FILE:gloin_test_ramp_shared>\""
         "GLOIN_TEST_C_ABI=\"$<TARGET_FILE:gloin_test_c_abi>\"")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_library(gloin_test_expected_trap MODULE tests/support/expected_trap.cpp)

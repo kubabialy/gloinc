@@ -20,8 +20,9 @@ Duplicate modes, unknown options, and extra/missing files are usage errors.
 Help (`-h`) and version (`-V`) must be used alone.
 
 For native executables, repeat `--link PATH` to supply compiled objects, static
-archives or shared libraries in order. Relative paths start at the compiler's
-working directory. Use `./` for a path beginning with a dash. See
+archives or shared libraries in order. In JIT mode, use `--link` for shared
+libraries only. All other modes reject `--link`. Relative paths start at the
+compiler's working directory. Use `./` for a path beginning with a dash. See
 [calling C](c-ffi.md) for a complete local package example.
 
 SPEC-030e forwards program arguments only after `FILE --`. Argument zero is the

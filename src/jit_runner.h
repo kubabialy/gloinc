@@ -27,11 +27,13 @@ class JitRunner {
     // Embedded NUL is rejected; nested/thread-local contexts restore on return.
     // Clock descriptor is copied, userdata borrowed during the run. nullptr explicitly
     // selects the OS clock; invocation scopes restore the prior host provider.
+    // Resolve checked C imports against these shared library paths, in order.
     static ExecutionResult run(mlir::ModuleOp module,
                                const std::vector<std::string> &arguments = {},
                                const GloinClockSource *clock = nullptr,
                                CompilationTimings *timings = nullptr,
-                               uint32_t worker_capacity = gloin::workers::default_capacity);
+                               uint32_t worker_capacity = gloin::workers::default_capacity,
+                               const std::vector<std::string> &libraries = {});
 };
 
 #endif // JIT_RUNNER_H
