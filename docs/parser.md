@@ -4,6 +4,8 @@
 requires a successful complete parse before invoking Sema. A source file may
 contain functions, generic function templates, constants, imports, ordinary
 structs, generic struct templates and [C import declarations](c-ffi.md).
+An opaque declaration such as `def extern "C" struct File;` permits optional
+`pub` or `priv` after `def`. It has no body or generic parameters.
 Runtime globals, nested functions, executable
 file-scope statements, and deferred syntax receive parsing diagnostics.
 Sema's checked-program path resolves core type identities and rejects unsupported

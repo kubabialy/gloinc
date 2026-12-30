@@ -6,11 +6,13 @@
 #include <iostream>
 
 namespace {
-bool c_import_value(const ValueType &type) {
+bool c_import_value(const ValueType &type, const SemanticData &data) {
     // A foreign pointer can be null. Never implicitly promise a reference,
     // adopt an aggregate layout, or expose a Gloin descriptor to C.
     if (type.is_pointer() && (type.pointers.size() != 1 || !type.pointers.front().nullable))
         return false;
+    if (type.structure)
+        return type.is_pointer() && data.structures.at(*type.structure).is_opaque_c;
     const auto &info = core_type_info(type.scalar);
     if (info.is_integer && info.byte_order == ByteOrder::Native &&
         info.bits == integer_storage_bits(info.bits))
@@ -165,7 +167,8 @@ std::optional<size_t> Sema::fixed_array_length(std::string_view digits) {
     return length;
 }
 
-std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
+std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name,
+                                                     bool nullable_pointee) {
     if (recording) {
         if (name == "error")
             return std::make_shared<ErrorType>();
@@ -178,7 +181,7 @@ std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
             bool read_only = inner.starts_with("const ");
             if (read_only)
                 inner = inner.substr(6);
-            auto pointee = resolve_type_from_string(inner);
+            auto pointee = resolve_type_from_string(inner, name[0] == '*');
             if (!pointee || dynamic_cast<VoidType *>(pointee.get()) ||
                 dynamic_cast<ConstSizeType *>(pointee.get()) ||
                 dynamic_cast<ResultType *>(pointee.get()))
@@ -361,6 +364,16 @@ std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
         auto core = resolve_core_type(name, recording->target);
         if (core)
             return get_builtin_type(std::string(core_type_info(*core).name));
+        // Only the immediate target of * or *const may lack a layout. Recursive
+        // resolution of fields, arrays, results and type arguments resets this permission.
+        auto checked_name = [&](std::shared_ptr<Type> type) -> std::shared_ptr<Type> {
+            if (!nullable_pointee && dynamic_cast<OpaqueCType *>(type.get())) {
+                log_error("Opaque C struct '" + name +
+                          "' requires a nullable pointer (*T or *const T)");
+                return nullptr;
+            }
+            return type;
+        };
         const auto dot = name.find('.');
         if (dot != std::string::npos) {
             auto found = imports.find(name.substr(0, dot));
@@ -368,12 +381,12 @@ std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
                 auto type = module_scopes.at(found->second)->resolve_type(name.substr(dot + 1));
                 auto structure = std::dynamic_pointer_cast<StructType>(type);
                 if (structure && structure->is_public)
-                    return structure;
+                    return checked_name(structure);
             }
             return nullptr;
         }
         if (auto type = current_scope->resolve_type(name))
-            return type;
+            return checked_name(type);
         if (auto *definition = current_scope->resolve_generic_struct(name)) {
             log_error("Generic struct '" + name + "' requires " +
                       std::to_string(definition->generic_params.size()) + " type arguments");
@@ -613,7 +626,7 @@ std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *f
             return nullptr;
         }
         auto check_type = [&](const Identifier *annotation, const ValueType &type) {
-            if (!c_import_value(type)) {
+            if (!c_import_value(type, *recording)) {
                 DiagnosticScope where(current_span, annotation->span);
                 log_error("Unsupported C ABI type '" + annotation->value + "' in '" + sym.name +
                           "'");
@@ -1211,7 +1224,8 @@ std::shared_ptr<Type> Sema::check_expression_impl(const Expression *expr) {
         auto slice = std::dynamic_pointer_cast<SliceType>(base);
         auto pointer = std::dynamic_pointer_cast<PointerType>(base);
         const bool vector_internal = current_module && current_module->standard_name == "vector";
-        if (!array && !slice && !(pointer && vector_internal)) {
+        if (!array && !slice &&
+            !(pointer && vector_internal && !dynamic_cast<OpaqueCType *>(pointer->pointee.get()))) {
             if (base)
                 log_error("Slicing requires a fixed array or slice");
             return nullptr;

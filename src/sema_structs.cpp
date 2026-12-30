@@ -131,6 +131,13 @@ void Sema::collect_structs(const std::vector<std::unique_ptr<Statement>> &progra
         if (!definition)
             continue;
         DiagnosticScope location(current_span, definition->span);
+        if (definition->is_opaque_c &&
+            (definition->is_packed || definition->backing_type ||
+             !definition->generic_params.empty() || !definition->fields.empty() ||
+             !definition->methods.empty())) {
+            log_error("Opaque C structs require a name only");
+            continue;
+        }
         if (!definition->name || definition->backing_type ||
             (definition->is_packed && definition->bit_order == PackedBitOrder::None)) {
             log_error("Packed structs require explicit msb_first or lsb_first bit order");
@@ -197,8 +204,10 @@ void Sema::collect_structs(const std::vector<std::unique_ptr<Statement>> &progra
             }
             continue;
         }
-        auto structure = std::make_shared<StructType>(name, std::vector<StructType::Field>{},
-                                                      definition->is_packed);
+        auto structure = definition->is_opaque_c
+                             ? std::make_shared<OpaqueCType>(name)
+                             : std::make_shared<StructType>(name, std::vector<StructType::Field>{},
+                                                            definition->is_packed);
         structure->identity = recording->structures.size();
         structure->owner = current_module;
         structure->is_public = definition->is_public;
@@ -206,6 +215,7 @@ void Sema::collect_structs(const std::vector<std::unique_ptr<Statement>> &progra
             {current_module ? current_module->module_name + "." + name : name,
              {},
              definition->bit_order});
+        recording->structures.back().is_opaque_c = definition->is_opaque_c;
         current_scope->define_type(name, structure);
         recording->types[definition] = ValueType::record(*structure->identity);
         declarations.emplace_back(definition, structure);
@@ -541,6 +551,10 @@ std::shared_ptr<Type> Sema::check_field(const MemberAccessExpression *member) {
     }
     if (std::dynamic_pointer_cast<EnumType>(base)) {
         log_error("Enum values have no directly accessible fields");
+        return nullptr;
+    }
+    if (dynamic_cast<OpaqueCType *>(base.get())) {
+        log_error("Opaque C handles have no accessible fields");
         return nullptr;
     }
     const auto *field = structure->get_field(name->value);

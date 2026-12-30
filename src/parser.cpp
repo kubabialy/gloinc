@@ -403,6 +403,16 @@ std::unique_ptr<Statement> GloinParser::parse_def_statement_impl() {
             decode_string_literal(current_token.literal) != "C")
             fail("Expected \"C\" after extern");
         advance_token();
+        if (accept(GLOIN_TOKEN_STRUCT)) {
+            auto name = parse_name();
+            expect(GLOIN_TOKEN_SEMICOLON, "Expected ';' after opaque C struct name");
+            auto type = std::make_unique<StructDefinition>(
+                std::move(name), std::vector<StructField>{},
+                std::vector<std::unique_ptr<FunctionDefinition>>{});
+            type->is_public = is_public;
+            type->is_opaque_c = true;
+            return type;
+        }
         auto function = parse_function_definition_impl(false, false, true);
         function->is_public = is_public;
         return function;

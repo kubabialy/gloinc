@@ -126,6 +126,7 @@ struct CheckedStruct {
     PackedBitOrder bit_order = PackedBitOrder::None;
     std::vector<int64_t> bit_offsets;
     uint64_t byte_size = 0;
+    bool is_opaque_c = false; // Nominal identity only. The pointee has no Gloin layout.
 };
 struct ResolvedSymbol {
     SymbolId id;

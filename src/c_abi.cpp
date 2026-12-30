@@ -29,7 +29,11 @@ bool supported(mlir::Type type, bool lowered) {
     if (lowered)
         return type == LLVM::LLVMPointerType::get(type.getContext());
     auto pointer = dyn_cast<GloinPointerType>(type);
-    return pointer && pointer.getNullable() && native_integer(pointer.getPointee());
+    if (!pointer || !pointer.getNullable())
+        return false;
+    if (auto opaque = dyn_cast<GloinOpaqueCType>(pointer.getPointee()))
+        return !opaque.getName().empty();
+    return native_integer(pointer.getPointee());
 }
 
 bool valid_types(ArrayRef<mlir::Type> types, ArrayAttr attributes, bool lowered) {

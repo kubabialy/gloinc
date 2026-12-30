@@ -39,6 +39,28 @@ TEST_F(ModuleTest, CImportsHaveModuleVisibilityAndOneLinkageNamespace) {
     rejects(file(R"(import "./a"; import "./b";)", "duplicate.gloin"), "Duplicate C import");
 }
 
+TEST_F(ModuleTest, CImportsDistinguishSameNamedOpaqueHandlesAcrossModules) {
+    file(R"(def pub extern "C" struct File;
+            def priv extern "C" struct Private;
+            def pub extern "C" release(f: *File) -> void;)",
+         "a.gloin");
+    file(R"(def pub extern "C" struct File;)", "b.gloin");
+    const std::string imports = R"(import "./a"; import "./b"; def main() -> i32 { return 0; } )";
+    expect_success(invoke({"--check", file(imports + "def ok(p: *a.File) -> void { a.release(p); }",
+                                           "ok.gloin")}),
+                   "");
+    rejects(file(imports + "def bad(p: *b.File) -> void { a.release(p); }", "wrong.gloin"),
+            "Expected *a.File, got *b.File");
+    rejects(file(imports + "def bad(p: *a.Private) -> void {}", "private.gloin"),
+            "unsupported core type");
+    rejects(file(imports + "def bad(p: a.File) -> void {}", "value.gloin"),
+            "Opaque C struct 'a.File'");
+    rejects(file(R"(import "@memory"; import "./a";
+                    def main() -> i32 { memory.size_of<a.File>(); return 0; })",
+                 "layout.gloin"),
+            "Opaque C struct 'a.File'");
+}
+
 TEST_F(ModuleTest, SpecificationExampleResolvesRelativeToSourceNotWorkingDirectory) {
     file("def pub calculate(x: i32, y: i32) -> i32 { return x * y + 10; }", "app/utils.gloin");
     auto main = file("import \"./utils\"; def main() -> i32 { return utils.calculate(5, 3); }",

@@ -2218,6 +2218,16 @@ bool check_legality(mlir::ModuleOp module, bool final) {
             valid = false;
         }
         auto check_type = [&](mlir::Type type) {
+            // The opaque marker is legal only as the immediate pointee of a
+            // nullable handle. Never give it a by-value lowering of its own.
+            if (!final) {
+                if (auto pointer = mlir::dyn_cast<gloin::GloinPointerType>(type);
+                    pointer && pointer.getNullable()) {
+                    if (auto opaque = mlir::dyn_cast<gloin::GloinOpaqueCType>(pointer.getPointee());
+                        opaque && !opaque.getName().empty())
+                        return mlir::WalkResult::skip();
+                }
+            }
             const auto ns = type.getDialect().getNamespace();
             const bool legal =
                 final ? mlir::LLVM::isCompatibleOuterType(type)
@@ -2235,15 +2245,16 @@ bool check_legality(mlir::ModuleOp module, bool final) {
                     << type;
                 valid = false;
             }
+            return mlir::WalkResult::advance();
         };
         for (auto type : op->getOperandTypes())
-            type.walk(check_type);
+            type.walk<mlir::WalkOrder::PreOrder>(check_type);
         for (auto type : op->getResultTypes())
-            type.walk(check_type);
+            type.walk<mlir::WalkOrder::PreOrder>(check_type);
         for (auto &region : op->getRegions())
             for (auto &block : region)
                 for (auto argument : block.getArguments())
-                    argument.getType().walk(check_type);
+                    argument.getType().walk<mlir::WalkOrder::PreOrder>(check_type);
         for (auto named : op->getAttrs()) {
             const auto name = named.getName().getValue();
             auto attr = named.getValue();

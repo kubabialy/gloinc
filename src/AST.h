@@ -527,6 +527,7 @@ enum class PackedBitOrder { None, MsbFirst, LsbFirst };
 
 struct StructDefinition : public Statement {
     bool is_public = false;
+    bool is_opaque_c = false;
     std::unique_ptr<Identifier> name;
     std::vector<StructField> fields;
     std::vector<std::unique_ptr<FunctionDefinition>> methods;
@@ -544,7 +545,10 @@ struct StructDefinition : public Statement {
         
     std::string to_string() const override {
         std::stringstream ss;
-        ss << "def " << (is_public ? "pub " : "") << (is_packed ? "packed " : "") << "struct";
+        ss << "def " << (is_public ? "pub " : "");
+        if (is_opaque_c)
+            return ss.str() + "extern \"C\" struct " + name->to_string() + ";";
+        ss << (is_packed ? "packed " : "") << "struct";
         if (bit_order != PackedBitOrder::None) {
             ss << (bit_order == PackedBitOrder::MsbFirst ? "(msb_first)" : "(lsb_first)");
         } else if (backing_type) {

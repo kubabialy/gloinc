@@ -8,27 +8,27 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1327 tests on Linux** and **1328 on Apple Silicon macOS**.
+CTest discovers **1332 tests on Linux** and **1333 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
 | LexerTest | 34 |
 | DiagnosticsTest | 20 |
 | CheckedProgramTest | 13 |
-| ParserTest | 54 |
+| ParserTest | 55 |
 | ScopeTest | 11 |
 | VariablesTest | 17 |
 | NumericTest | 12 |
 | EndianTest | 7 |
 | PackedTest | 36 |
-| FunctionsTest | 14 |
+| FunctionsTest | 16 |
 | OperatorsTest | 17 |
 | ControlFlowTest | 12 |
 | ForUnlessTest | 15 |
 | ContinueTest | 8 |
 | BreakTest | 9 |
 | SelectionTest | 7 |
-| LoweringTest | 92 |
+| LoweringTest | 93 |
 | SemaTest | 9 |
 | SemaAsyncTest | 4 |
 | MLIRSetup | 4 |
@@ -83,7 +83,7 @@ CTest discovers **1327 tests on Linux** and **1328 on Apple Silicon macOS**.
 | WorkerRuntimeTest | 1 |
 | ExecutorRuntimeTest | 6 |
 | DeferredExecutionTest | 3 |
-| ModuleTest | 30 |
+| ModuleTest | 31 |
 | OrdinaryStructTest | 14 |
 | EnumTest | 3 |
 | PointerTest | 20 |
@@ -113,7 +113,9 @@ parks both readers and verifies that B completes before A receives its byte.
 ## Running and inspecting tests
 
 The C import tests exercise declarations, visibility, worker restrictions,
-malformed IR and the platform C ABI. They compare narrow arguments and results,
+malformed IR and the platform C ABI. They distinguish same-named handles
+from different modules and reject attempts to access their storage.
+They compare narrow arguments and results,
 register and stack arguments, and discarded nonfinite results against a
 [separately built C library](support/c_abi.c). The [local package](../examples/c_ffi/main.gloin)
 exercises a static archive, a shared library, null handles, failure cleanup

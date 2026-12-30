@@ -89,15 +89,66 @@ TEST(LoweringTest, CImportsExportMatchingNarrowAttributesOnDeclarationsAndCalls)
     }
 }
 
+TEST(LoweringTest, CImportsRetainOpaquePointeesUntilAbiLowering) {
+    const auto *source = R"(
+        def extern "C" struct File;
+        def extern "C" struct Queue;
+        def extern "C" lookup(q: *Queue) -> *File;
+        def extern "C" inspect(f: *const File) -> i32;
+        def query(q: *Queue) -> i32 { return inspect(lookup(q)); }
+    )";
+    mlir::MLIRContext context;
+    auto high = compile_source(source, "opaque.gloin", context, CompilationMode::Module);
+    ASSERT_TRUE(high.success()) << render(*high.diagnostics);
+    auto lookup = high.module->lookupSymbol<mlir::func::FuncOp>("lookup");
+    auto inspect = high.module->lookupSymbol<mlir::func::FuncOp>("inspect");
+    ASSERT_TRUE(lookup && inspect);
+    auto file = mlir::cast<gloin::GloinPointerType>(lookup.getResultTypes().front());
+    auto queue = mlir::cast<gloin::GloinPointerType>(lookup.getArgumentTypes().front());
+    auto view = mlir::cast<gloin::GloinPointerType>(inspect.getArgumentTypes().front());
+    EXPECT_TRUE(mlir::isa<gloin::GloinOpaqueCType>(file.getPointee()));
+    EXPECT_NE(file.getPointee(), queue.getPointee());
+    EXPECT_EQ(file.getPointee(), view.getPointee());
+    EXPECT_TRUE(file.getNullable() && !file.getReadOnly() && view.getReadOnly());
+    EXPECT_TRUE(high.module->getOps<gloin::StructDefinitionOp>().empty());
+    auto roundtrip = parse(context, print(*high.module));
+    ASSERT_TRUE(roundtrip);
+    Diagnostics diagnostics;
+    ASSERT_TRUE(verify_module(*roundtrip, diagnostics)) << render(diagnostics);
+    auto lowered = compile_source(source, "opaque.gloin", context, CompilationMode::Module,
+                                  CompilationOutput::LLVM);
+    ASSERT_TRUE(lowered.success()) << render(*lowered.diagnostics);
+    expect_exportable(*lowered.module);
+    auto fn = lowered.module->lookupSymbol<mlir::LLVM::LLVMFuncOp>("lookup");
+    ASSERT_TRUE(fn);
+    auto pointer = mlir::LLVM::LLVMPointerType::get(&context);
+    EXPECT_EQ(fn.getFunctionType().getParamType(0), pointer);
+    EXPECT_EQ(fn.getFunctionType().getReturnType(), pointer);
+
+    // An ordinary function cannot smuggle an unsized pointee into a value slot.
+    auto invalid = parse(context, R"(module {
+        func.func private @bad(!gloin.opaque_c<"File">)
+    })");
+    ASSERT_TRUE(invalid);
+    Diagnostics rejected;
+    EXPECT_FALSE(lower_to_llvm(std::move(invalid), rejected));
+    EXPECT_NE(render(rejected).find("No supported lowering for type"), std::string::npos)
+        << render(rejected);
+}
+
 TEST(LoweringTest, CImportsRejectForgedDeclarationsAndInconsistentCallAttributes) {
     mlir::MLIRContext context;
-    for (const auto *declaration :
-         {"func.func private @bad(i1) attributes {gloin.extern_c}",
-          "func.func @bad() attributes {gloin.extern_c} { return }",
-          "llvm.func @bad(i32, ...) attributes {gloin.extern_c}",
-          "llvm.func @bad(!llvm.ptr<1>) attributes {gloin.extern_c}",
-          "llvm.func @malloc(i64) -> !llvm.ptr attributes {gloin.extern_c}",
-          "llvm.func @bad() -> !llvm.struct<(i32, i32)> attributes {gloin.extern_c}"}) {
+    for (
+        const auto *declaration :
+        {"func.func private @bad(i1) attributes {gloin.extern_c}",
+         R"(func.func private @bad(!gloin.opaque_c<"File">) attributes {gloin.extern_c})",
+         R"(func.func private @bad(!gloin.ptr<!gloin.opaque_c<"File">, false, false>) attributes {gloin.extern_c})",
+         R"(func.func private @bad(!gloin.ptr<!gloin.struct<"File">, true, false>) attributes {gloin.extern_c})",
+         "func.func @bad() attributes {gloin.extern_c} { return }",
+         "llvm.func @bad(i32, ...) attributes {gloin.extern_c}",
+         "llvm.func @bad(!llvm.ptr<1>) attributes {gloin.extern_c}",
+         "llvm.func @malloc(i64) -> !llvm.ptr attributes {gloin.extern_c}",
+         "llvm.func @bad() -> !llvm.struct<(i32, i32)> attributes {gloin.extern_c}"}) {
         SCOPED_TRACE(declaration);
         auto module = parse(context, std::string("module { ") + declaration + " }");
         ASSERT_TRUE(module);

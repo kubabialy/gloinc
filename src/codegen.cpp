@@ -177,7 +177,8 @@ mlir::ModuleOp CodeGen::generate_impl(const std::vector<std::unique_ptr<Statemen
         builder.setInsertionPointToEnd(theModule.getBody());
         if (checked_data) {
             for (size_t id = 0; id < checked_data->structures.size(); ++id) {
-                if (checked_data->enum_types.contains(id))
+                if (checked_data->enum_types.contains(id) ||
+                    checked_data->structures[id].is_opaque_c)
                     continue;
                 const auto &structure = checked_data->structures[id];
                 llvm::SmallVector<mlir::Attribute> fields;
@@ -406,6 +407,11 @@ void CodeGen::gen_statement(const Statement *stmt) {
         leave_scope();
 
     } else if (auto *struct_def = dynamic_cast<const StructDefinition *>(stmt)) {
+        if (struct_def->is_opaque_c) {
+            if (!checked_data)
+                fail("Opaque C declarations require checked types");
+            return;
+        }
         if (checked_data) {
             if (!struct_def->generic_params.empty())
                 return;
@@ -1976,6 +1982,8 @@ mlir::Type CodeGen::lower_type(ValueType value_type) {
         if (auto found = checked_struct_types.find(id); found != checked_struct_types.end())
             return found->second;
         const auto &structure = checked_data->structures.at(id);
+        if (structure.is_opaque_c)
+            fail("Opaque C structs have no storage layout");
         if (structure.bit_order != PackedBitOrder::None) {
             auto bytes = mlir::LLVM::LLVMArrayType::get(builder.getI8Type(), structure.byte_size);
             auto type = mlir::LLVM::LLVMStructType::getLiteral(&context, {bytes}, false);
@@ -2046,6 +2054,8 @@ mlir::Type CodeGen::source_type(ValueType value_type) {
     if (value_type.structure) {
         const auto id = *value_type.structure;
         const auto name = nominal_ir_name(*checked_data, id);
+        if (checked_data->structures.at(id).is_opaque_c)
+            return gloin::GloinOpaqueCType::get(&context, name);
         if (checked_data->enum_types.contains(id))
             return gloin::GloinEnumType::get(&context, name);
         return gloin::GloinStructType::get(&context, name);

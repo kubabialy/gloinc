@@ -109,6 +109,11 @@ extension attributes before and after lowering. LLVM declarations must have
 external linkage, C calling convention and a fixed argument list. Executable
 reachability removes imports used only by unreachable functions.
 
+For [opaque handles](c-ffi.md#opaque-handles), the pointee is a nominal
+`!gloin.opaque_c` inside a nullable `!gloin.ptr`. No struct definition or
+pointee layout is emitted. Source calls check the identity and access
+qualifier before lowering the handle to a single `!llvm.ptr`.
+
 Endian-qualified scalars remain numeric SSA values; scalar memory and aggregate
 field boundaries encode or decode their declared order. Aggregate values carry
 their existing representation. Before LLVM export, internal aggregate layouts

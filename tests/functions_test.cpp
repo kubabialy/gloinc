@@ -73,6 +73,51 @@ TEST(FunctionsTest, CImportsKeepCallAndWorkerChecks) {
             "C imports cannot run on a worker");
 }
 
+TEST(FunctionsTest, CImportsKeepOpaqueHandleIdentityAndAccess) {
+    const std::string declarations = R"(
+        def extern "C" struct Reader;
+        def extern "C" struct Writer;
+        def extern "C" reader_open() -> *Reader;
+        def extern "C" reader_state(r: *const Reader) -> i32;
+        def extern "C" reader_close(r: *Reader) -> void;
+    )";
+    verifies(declarations + R"(
+        def struct Owner { def handle: *Reader, }
+        def inspect(previous: *const Reader) -> i32 {
+            def r: *Reader = reader_open();
+            if r == null || r == previous { return -1; }
+            defer reader_close(r);
+            def owner: Owner = Owner { handle: r };
+            return reader_state(owner.handle);
+        }
+    )");
+    for (const auto *type : {"*Writer", "*u8", "*const Reader"})
+        rejects(declarations + "def bad(h: " + type + ") -> void { reader_close(h); }",
+                "Argument 1 type mismatch");
+    rejects(declarations + "def bad() -> *u8 { return reader_open(); }", "Return type mismatch");
+    rejects(declarations + "def bad(x: *Writer) -> bool { return x == reader_open(); }",
+            "identical pointee types");
+    rejects(declarations + "def bad(x: *Writer) -> void { defer reader_close(x); }",
+            "Argument 1 type mismatch");
+    rejects(declarations + R"(def extern "C" bad(x: **Reader) -> void;)", "Unsupported C ABI type");
+    rejects(declarations + "def struct Reader {}", "Duplicate or reserved struct name");
+}
+
+TEST(FunctionsTest, CImportsNeverExposeOpaquePointeeStorage) {
+    const std::string prefix = R"(def extern "C" struct File; )";
+    for (const auto *type : {"File", "&File", "&const File", "[File; 1]", "[File]", "result<File>"})
+        rejects(prefix + "def bad(x: " + type + ") -> void {}", "Opaque C struct 'File'");
+    rejects(prefix + R"(def extern "C" bad() -> File;)", "Opaque C struct 'File'");
+    rejects(prefix + "def struct Box { def data: File, }", "Opaque C struct 'File'");
+    rejects(prefix + "def bad() -> void { File {}; }", "Opaque C struct 'File'");
+    rejects(prefix + "def bad(p: *File) -> void { *p; }", "Cannot dereference an opaque C handle");
+    rejects(prefix + "def bad(p: *File) -> void { *p = *p; }",
+            "Cannot dereference an opaque C handle");
+    rejects(prefix + "def bad(p: *File) -> i32 { return p.x; }", "no accessible fields");
+    rejects(prefix + "def bad(p: *File) -> *File { return p + 0; }",
+            "Cannot offset an opaque C handle");
+}
+
 TEST(FunctionsTest, ReturnValuesMustMatchCanonicalTypes) {
     for (const auto &info : core_types) {
         if (info.id == CoreType::Void)

@@ -444,6 +444,22 @@ TEST(ParserTest, CImportsRequireAnExplicitAbiAndAFileScopePrototype) {
         rejected(invalid);
 }
 
+TEST(ParserTest, CImportsAllowOnlyForwardDeclarationsForOpaqueStructs) {
+    const std::string source = R"(def pub extern "C" struct File;)";
+    auto result = checked(source);
+    ASSERT_TRUE(result.success);
+    ASSERT_EQ(result.program.size(), 1u);
+    auto *type = dynamic_cast<StructDefinition *>(result.program.front().get());
+    ASSERT_NE(type, nullptr);
+    EXPECT_TRUE(type->is_public && type->is_opaque_c);
+    EXPECT_EQ(type->to_string(), source);
+    for (const auto *invalid :
+         {R"(def extern "C" struct File)", R"(def extern "C" struct File {})",
+          R"(def extern "C" struct File<T>;)", R"(def extern "C++" struct File;)",
+          R"(def f() -> void { def extern "C" struct File; })", "def struct File;"})
+        rejected(invalid);
+}
+
 TEST(ParserTest, RejectsUnsupportedCoreSyntax) {
     for (const std::string source : {"fn f() {}", "extern def f() -> void;", "struct X {}",
                                      "def packed struct(u32) X {}", "def deferred f() -> void;"})

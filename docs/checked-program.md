@@ -99,6 +99,12 @@ definition with the same spelling as another module's import keeps its own
 identity. Imports have no body, and worker validation rejects any call path
 that reaches one.
 
+An [opaque C struct](c-ffi.md#opaque-handles) has a module-scoped nominal
+identity and no layout. Only a nullable pointer may name it directly.
+The checked type retains that identity through calls, storage and generic
+specialization. Pointer conversion can add read-only access. It cannot
+change the handle type. Dereference, field access and offsets are rejected.
+
 Every non-void function definition must return a matching value on all structurally reachable
 paths. Void functions allow bare returns and fallthrough, which codegen turns
 into a zero-result return. Both returning arms of an `if` end the enclosing

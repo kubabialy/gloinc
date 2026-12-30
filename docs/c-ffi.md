@@ -81,12 +81,53 @@ names (`main`, `malloc`, `free`, `gloin_*`, `_mlir_*`) are reserved.
 | `int`, `usize` | Aliases for `i32`, `u64` on the supported 64-bit hosts |
 | `f32`, `f64` | `float`, `double`. A nonfinite return traps even when discarded. |
 | `*T`, `*const T` | Nullable `T *` or `const T *` for native 8-, 16-, 32- or 64-bit integers |
+| `*Handle`, `*const Handle` | Nullable pointer to an [opaque C struct](#opaque-handles), writable or read-only |
 | `void` | Return only |
 
 Use a C shim for other representations. References, nested pointers, bool,
 endian-qualified and custom-width integers, aggregates, enum values, strings,
 slices, errors and results have no implicit mapping. Variadic calls, callbacks
 and exporting Gloin definitions are outside this interface.
+
+## Opaque handles
+
+Declare a C-owned type at file scope with a forward declaration. The C
+library defines its fields. For example, these imports describe functions
+that return, inspect and close a pointer to a C `struct file`.
+
+```gloin
+def extern "C" struct File;
+
+def extern "C" file_open() -> *File;
+
+def extern "C" file_view(handle: *const File) -> i32;
+
+def extern "C" file_close(handle: *File) -> void;
+
+def read_state() -> result<i32> {
+    def handle: *File = file_open();
+    if handle == null { return error("cannot open file"); }
+    defer file_close(handle);
+
+    return file_view(handle);
+}
+```
+
+`File` names a distinct type in this module and creates no linker symbol.
+To share it, declare `def pub extern "C" struct File;` once and use
+`*files.File` from a module that imports `files`. A second declaration
+creates a different type, even if it has the same spelling. A byte pointer
+or a handle of another type cannot be passed to `file_close`.
+
+The pointer can be stored, returned, compared with `null` or compared for
+identity with another pointer to the same type. A `*File` can be passed
+to `file_view`. Going from `*const File` to `*File` would discard read-only
+access and is rejected. Gloin cannot dereference a handle, access fields,
+offset it, form `&File`, construct a `File` value or query its size.
+The handle itself has the size and alignment of a native pointer.
+
+Copying a handle copies the pointer. The compiler does not track close
+operations or invalidate aliases. After closing, discard every copy.
 
 ## Ownership and effects
 

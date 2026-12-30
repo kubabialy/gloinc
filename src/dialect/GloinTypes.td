@@ -36,6 +36,12 @@ def GloinInteger : Gloin_Type<"GloinInteger", "int"> {
     let genVerifyDecl = 1;
 }
 
+def GloinOpaqueC : Gloin_Type<"GloinOpaqueC", "opaque_c"> {
+    let summary = "Nominal C handle pointee without a storage layout";
+    let parameters = (ins StringRefParameter<"Qualified opaque type name">:$name);
+    let assemblyFormat = "`<` $name `>`";
+}
+
 // Pointer Type
 def GloinPointer : Gloin_Type<"GloinPointer", "ptr"> {
     let summary = "Source pointer type with pointee and access qualifiers";
