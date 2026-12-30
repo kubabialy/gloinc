@@ -66,7 +66,7 @@ class CliFixture : public testing::Test {
             if (options && argument == "-o") {
                 has_output = true;
                 ++i;
-            } else if (options && argument == "--stdlib-dir") {
+            } else if (options && (argument == "--stdlib-dir" || argument == "--link")) {
                 ++i;
             } else if (options && (argument == "--jit" || argument == "--run" ||
                                    argument == "--check" || argument == "--emit-ir" ||

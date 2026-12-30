@@ -246,6 +246,10 @@ if(BUILD_TESTING)
     add_library(gloin_deferred_peer STATIC tests/support/deferred_peer.cpp)
     target_include_directories(gloin_deferred_peer PRIVATE src)
     list(APPEND GLOIN_TARGETS gloin_deferred_peer)
+    add_library(gloin_test_ramp STATIC examples/c_ffi/ramp.c)
+    set_target_properties(gloin_test_ramp PROPERTIES
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test tools")
+    list(APPEND GLOIN_TARGETS gloin_test_ramp)
     add_executable(gloin_test_process tests/support/process_fixture.cpp)
     target_link_libraries(gloin_test_process PRIVATE gloin_runtime)
     target_include_directories(gloin_test_process PRIVATE src)
@@ -336,7 +340,9 @@ inline constexpr auto process_fixture = R\"tool($<TARGET_FILE:gloin_test_process
         tests/external_runner_test.cpp
         tests/support/external_runner.cpp
     )
-    add_dependencies(gloinc_test gloin_test_process gloinc gloin_runtime_shared)
+    add_dependencies(gloinc_test gloin_test_process gloinc gloin_runtime_shared gloin_test_ramp)
+    set_property(SOURCE tests/cli_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "GLOIN_TEST_RAMP=\"$<TARGET_FILE:gloin_test_ramp>\"")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_library(gloin_test_expected_trap MODULE tests/support/expected_trap.cpp)
         list(APPEND GLOIN_TARGETS gloin_test_expected_trap)
@@ -738,7 +744,7 @@ install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs
 # These small source copies also retain example imports and fixture data when
 # readers open a guide from an installed or relocated prefix.
 install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/examples
-    FILES_MATCHING PATTERN "*.gloin" PATTERN "*.md" PATTERN "*.conf" PATTERN "*.txt")
+    FILES_MATCHING PATTERN "*.gloin" PATTERN "*.md" PATTERN "*.conf" PATTERN "*.txt" PATTERN "*.c")
 install(DIRECTORY stdlib/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/stdlib
     FILES_MATCHING PATTERN "*.gloin" PATTERN "*.md")
 install(FILES tests/fixtures/core/README.md DESTINATION ${CMAKE_INSTALL_DOCDIR}/tests/fixtures/core)
@@ -751,6 +757,8 @@ install(FILES third_party/fast_float/LICENSE-MIT third_party/fast_float/README.m
 install(FILES examples/ip_http_server.gloin examples/packet_headers.gloin examples/switch_match.gloin examples/http_echo_server.gloin examples/tls_server.gloin examples/child_process.gloin examples/child_capture.gloin examples/child_options.gloin examples/symlinks.gloin examples/temporary_workspace.gloin examples/core_counter.gloin examples/hello_world.gloin examples/fixed_arrays.gloin examples/pointer_offsets.gloin examples/arena_lab.gloin examples/custom_arena.gloin examples/result_handling.gloin examples/network_http.gloin examples/http_client.gloin examples/http_stream.gloin examples/json.gloin examples/directory_walk.gloin examples/module_discovery.gloin examples/module_lab.gloin examples/standard_library.gloin examples/strings_lab.gloin examples/text_lab.gloin examples/numbers_lab.gloin examples/io_copy.gloin examples/io_filter.gloin examples/strip_nuls.gloin examples/file_tool.gloin examples/math_lab.gloin examples/simulation_lab.gloin examples/config_reader.gloin examples/statistics_tool.gloin examples/generic_structs.gloin examples/generic_functions.gloin examples/generic_methods.gloin examples/enums.gloin examples/slices.gloin examples/vector.gloin examples/fixed_vector.gloin examples/hashmap.gloin
     DESTINATION ${CMAKE_INSTALL_DATADIR}/gloinc/examples)
 install(DIRECTORY examples/data DESTINATION ${CMAKE_INSTALL_DATADIR}/gloinc/examples)
+install(DIRECTORY examples/c_ffi DESTINATION ${CMAKE_INSTALL_DATADIR}/gloinc/examples
+    FILES_MATCHING PATTERN "*.gloin" PATTERN "*.c")
 install(DIRECTORY examples/modules DESTINATION ${CMAKE_INSTALL_DATADIR}/gloinc/examples
     FILES_MATCHING PATTERN "*.gloin")
 install(DIRECTORY examples/packages DESTINATION ${CMAKE_INSTALL_DATADIR}/gloinc/examples

@@ -5,7 +5,7 @@ targets Apple Silicon macOS with LLVM/MLIR 21.1.6 and 64-bit Ubuntu 24.04 Linux
 with LLVM/MLIR 21.1.8.
 
 ```text
-gloinc [--jit | --run | --check | --emit-ir | --emit-llvm | --emit-object | --emit-exe] [-O0 | -O2] [-o PATH] [--stdlib-dir DIR] [--time-compilation] [--] FILE [-- ARG...]
+gloinc [--jit | --run | --check | --emit-ir | --emit-llvm | --emit-object | --emit-exe] [-O0 | -O2] [-o PATH] [--link PATH]... [--stdlib-dir DIR] [--time-compilation] [--] FILE [-- ARG...]
 gloinc --help
 gloinc --version
 ```
@@ -18,6 +18,11 @@ Source input from stdin is not supported; executed programs can use stdin throug
 `@std` or `@io`.
 Duplicate modes, unknown options, and extra/missing files are usage errors.
 Help (`-h`) and version (`-V`) must be used alone.
+
+For native executables, repeat `--link PATH` to supply compiled objects, static
+archives or shared libraries in order. Relative paths start at the compiler's
+working directory. Use `./` for a path beginning with a dash. See
+[calling C](c-ffi.md) for a complete local package example.
 
 SPEC-030e forwards program arguments only after `FILE --`. Argument zero is the
 exact source filename spelling; compiler flags are excluded. For example,

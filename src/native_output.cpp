@@ -1,11 +1,12 @@
 #include "native_output.h"
 #include "compilation_timings.h"
-#include "stdlib_abi.h"
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Export.h"
+#include "stdlib_abi.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Analysis/InlineAdvisor.h"
+#include "llvm/BinaryFormat/Magic.h"
 #include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LegacyPassManager.h"
@@ -139,12 +140,42 @@ bool temporary(const std::string &output, llvm::SmallString<256> &path, Diagnost
 
 bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput kind,
                  NativeOptimization optimization, const std::string &compiler_path,
-                 Diagnostics &diagnostics, CompilationTimings *timings) {
+                 Diagnostics &diagnostics, CompilationTimings *timings,
+                 const std::vector<std::string> &link_inputs) {
 #if !((defined(__APPLE__) && defined(__aarch64__)) || \
       (defined(__linux__) && (defined(__aarch64__) || defined(__x86_64__))))
     error(diagnostics, "Native output requires Apple Silicon macOS or 64-bit Linux");
     return false;
 #else
+    if (kind != NativeOutput::Executable && !link_inputs.empty()) {
+        error(diagnostics, "Object emission cannot link additional files");
+        return false;
+    }
+    // Absolute paths cannot become driver options or response files. Reject
+    // source inputs rather than letting the compiler driver compile them.
+    std::vector<std::string> libraries;
+    for (const auto &input : link_inputs) {
+        llvm::SmallString<256> path(input);
+        llvm::file_magic magic;
+        if (input.contains('\0') || llvm::sys::fs::make_absolute(path) ||
+            !llvm::sys::fs::is_regular_file(path) || llvm::identify_magic(path, magic)) {
+            error(diagnostics, "Cannot read link input '" + input + "'");
+            return false;
+        }
+        using Magic = llvm::file_magic;
+        if (magic != Magic::archive && magic != Magic::elf_relocatable &&
+            magic != Magic::elf_shared_object && magic != Magic::macho_object &&
+            magic != Magic::macho_dynamically_linked_shared_lib &&
+            magic != Magic::macho_universal_binary) {
+            error(diagnostics, "Expected a native object or library for --link '" + input + "'");
+            return false;
+        }
+        if (llvm::sys::fs::equivalent(path, output)) {
+            error(diagnostics, "Output path must differ from link input '" + input + "'");
+            return false;
+        }
+        libraries.push_back(path.str().str());
+    }
     CompilationTimings::Stage target_setup(timings, "native_target_setup");
     if (llvm::InitializeNativeTarget() || llvm::InitializeNativeTargetAsmPrinter()) {
         error(diagnostics, "Cannot initialize native target");
@@ -299,7 +330,10 @@ bool emit_native(mlir::ModuleOp module, const std::string &output, NativeOutput 
     const std::string output_arg = executable_path.str().str();
     const std::string ssl_arg = GLOIN_OPENSSL_SSL_LIBRARY;
     const std::string crypto_arg = GLOIN_OPENSSL_CRYPTO_LIBRARY;
-    llvm::SmallVector<llvm::StringRef> args{linker, object_arg, runtime_arg};
+    llvm::SmallVector<llvm::StringRef> args{linker, object_arg};
+    for (const auto &library : libraries)
+        args.push_back(library);
+    args.push_back(runtime_arg);
 #if defined(__APPLE__)
     const std::string deployment_arg = "-mmacosx-version-min=" + deployment_version;
     args.push_back(deployment_arg);

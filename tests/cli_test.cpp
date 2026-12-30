@@ -1,10 +1,11 @@
 #include "codegen.h"
-#include "llvm/Config/llvm-config.h"
-#include "llvm/Support/JSON.h"
-#include "llvm/Object/ObjectFile.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "support/cli_fixture.h"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/Object/ObjectFile.h"
+#include "llvm/Support/JSON.h"
+#include <filesystem>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Object/MachO.h"
@@ -19,6 +20,14 @@
 namespace {
 class CliTest : public gloin_test::CliFixture {
   protected:
+    std::string c_example() {
+        namespace fs = std::filesystem;
+        auto examples = fs::path(gloin_test::core_example).parent_path();
+        if (const char *binary = std::getenv("GLOIN_TEST_CLI"))
+            examples = fs::path(binary).parent_path() / "../share/gloinc/examples";
+        return (examples / "c_ffi/main.gloin").string();
+    }
+
     llvm::json::Object timings(const gloin_test::ProcessResult &result) {
         const std::string prefix = "gloinc-timings: ";
         const auto position = result.err.find(prefix);
@@ -71,6 +80,36 @@ class CliTest : public gloin_test::CliFixture {
     }
 };
 } // namespace
+
+TEST_F(CliTest, CImportsLinkIndependentArchiveAndUseLocalPackage) {
+    const auto file = c_example();
+    expect_success(invoke({"--check", file}), "");
+    for (const auto *level : {"-O0", "-O2"}) {
+        const auto output = directory + "/ramp program";
+        auto built = invoke_raw({level, "--link", GLOIN_TEST_RAMP, "-o", output, file});
+        ASSERT_EQ(built.status, 0) << built.err;
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(output, {output}, std::nullopt, {}, 10), 0);
+    }
+}
+
+TEST_F(CliTest, CImportLinkErrorsPreserveInputsAndExistingOutput) {
+    const auto file = c_example();
+    const auto output = source("previous", "program");
+    const auto archive = source(read(GLOIN_TEST_RAMP), "copy.a");
+    expect_error(invoke_raw({file, "--link"}), 2, "--link requires a file path");
+    expect_error(invoke_raw({"--check", "--link", archive, file}), 2, "--link requires");
+    expect_error(invoke_raw({"--emit-object", "-o", output, "--link", archive, file}), 2,
+                 "--link requires");
+    expect_error(invoke_raw({"--link", archive, "-o", archive, file}), 1, "differ from link input");
+    EXPECT_EQ(read(archive), read(GLOIN_TEST_RAMP));
+    expect_error(invoke_raw({"--link", directory + "/missing.a", "-o", output, file}), 1,
+                 "Cannot read link input");
+    expect_error(invoke_raw({"--link", file, "-o", output, file}), 1, "native object or library");
+    auto missing = invoke_raw({"-o", output, file});
+    expect_error(missing, 1, "Native link failed");
+    EXPECT_NE(missing.err.find("ramp_open"), std::string::npos) << missing.err;
+    EXPECT_EQ(read(output), "previous");
+}
 
 #if defined(__APPLE__) && defined(__aarch64__)
 TEST_F(CliTest, MacOSObjectAndExecutableRecordTheSelectedMinimum) {
