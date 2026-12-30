@@ -31,7 +31,7 @@ struct Continuation {
     bool ready = false; // A buffered reply can resume on the next FIFO turn.
 };
 
-// Optional native backing for frame admission. Return zeroed, free-compatible
+// Optional native backing for new frames. Return zeroed, free-compatible
 // storage with malloc alignment, or null. The callback must not reenter.
 struct FrameAllocator {
     void *context = nullptr;
@@ -66,6 +66,8 @@ class Executor {
   private:
     struct Slot;
     Slot *lookup(Task task);
+    size_t available_slot(size_t charge) const;
+    bool prepare_frame(Slot &slot, size_t charge);
     void enqueue(size_t index);
 
     const std::thread::id owner;
@@ -75,7 +77,8 @@ class Executor {
     std::vector<size_t> ready;
     size_t head = 0;
     size_t queued = 0;
-    size_t used_bytes = 0;
+    size_t used_bytes = 0;      // Includes completed tasks until collection.
+    size_t allocated_bytes = 0; // Includes reusable storage in empty slots.
     bool driving = false;
 };
 } // namespace gloin::tasks

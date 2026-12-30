@@ -35,6 +35,57 @@ Executor::Slot *Executor::lookup(Task task) {
     return slot.state != State::empty && slot.generation == task.generation ? &slot : nullptr;
 }
 
+size_t Executor::available_slot(size_t charge) const {
+    size_t spare = slots.size();
+    size_t unseen = allocated_bytes - used_bytes;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const auto &slot = slots[i];
+        if (slot.state != State::empty || slot.generation == UINT64_MAX)
+            continue;
+        // An exact match keeps all remaining bytes available to other tasks.
+        if (slot.charge == charge)
+            return i;
+        if (spare == slots.size() || !slot.frame)
+            spare = i;
+        unseen -= slot.charge;
+        if (unseen < charge && !slots[spare].frame)
+            break; // No possible match. Preserve the other sizes.
+    }
+    return spare;
+}
+
+bool Executor::prepare_frame(Slot &slot, size_t charge) {
+    if (slot.charge == charge) {
+        std::memset(slot.frame.get(), 0, charge);
+        return true;
+    }
+
+    // Drop idle storage before allocating, so even a resize respects the cap.
+    auto discard = [&](Slot &idle) {
+        allocated_bytes -= idle.charge;
+        idle.frame.reset();
+        idle.charge = 0;
+    };
+    if (slot.frame)
+        discard(slot);
+    if (allocated_bytes > byte_limit - charge) {
+        for (auto &idle : slots) {
+            if (idle.state != State::empty || !idle.frame)
+                continue;
+            discard(idle);
+            if (allocated_bytes <= byte_limit - charge)
+                break;
+        }
+    }
+    slot.frame.reset(allocator.zeroed ? allocator.zeroed(allocator.context, charge)
+                                      : std::calloc(1, charge));
+    if (!slot.frame)
+        return false;
+    slot.charge = charge;
+    allocated_bytes += charge;
+    return true;
+}
+
 void Executor::enqueue(size_t index) {
     // One preallocated queue entry per slot. Only admission and pending -> ready enqueue.
     ready[(head + queued) % ready.size()] = index;
@@ -66,31 +117,26 @@ int32_t Executor::schedule_frame(Continuation::Step entry, Layout layout,
         layout.bytes ? (layout.bytes + alignment - 1) / alignment * alignment : alignment;
     if (charge > byte_limit - used_bytes)
         return GLOIN_STD_WOULD_BLOCK;
-    for (size_t i = 0; i < slots.size(); ++i) {
-        auto &slot = slots[i];
-        if (slot.state != State::empty || slot.generation == UINT64_MAX)
-            continue;
-        slot.frame.reset(allocator.zeroed ? allocator.zeroed(allocator.context, charge)
-                                          : std::calloc(1, charge));
-        if (!slot.frame)
-            return GLOIN_STD_NO_MEMORY;
-        auto *frame = static_cast<std::byte *>(slot.frame.get());
-        for (const auto &part : parts)
-            if (!part.bytes.empty())
-                std::memcpy(frame + part.offset, part.bytes.data(), part.bytes.size());
-        slot.charge = charge;
-        slot.result_bytes = layout.result_bytes;
-        slot.result_offset = layout.result_offset;
-        slot.step = entry;
-        slot.status = GLOIN_STD_OK;
-        slot.operation = 0;
-        ++slot.generation;
-        used_bytes += charge;
-        enqueue(i);
-        out = {this, i, slot.generation};
-        return GLOIN_STD_OK;
-    }
-    return GLOIN_STD_WOULD_BLOCK;
+    const size_t i = available_slot(charge);
+    if (i == slots.size())
+        return GLOIN_STD_WOULD_BLOCK;
+    auto &slot = slots[i];
+    if (!prepare_frame(slot, charge))
+        return GLOIN_STD_NO_MEMORY;
+    auto *frame = static_cast<std::byte *>(slot.frame.get());
+    for (const auto &part : parts)
+        if (!part.bytes.empty())
+            std::memcpy(frame + part.offset, part.bytes.data(), part.bytes.size());
+    slot.result_bytes = layout.result_bytes;
+    slot.result_offset = layout.result_offset;
+    slot.step = entry;
+    slot.status = GLOIN_STD_OK;
+    slot.operation = 0;
+    ++slot.generation;
+    used_bytes += charge;
+    enqueue(i);
+    out = {this, i, slot.generation};
+    return GLOIN_STD_OK;
 }
 
 int32_t Executor::drive_one() {
@@ -143,7 +189,8 @@ int32_t Executor::collect(Task task, std::span<std::byte> result) {
         std::memcpy(result.data(),
                     static_cast<const std::byte *>(slot->frame.get()) + slot->result_offset,
                     result.size());
-    slot->frame.reset();
+    // Keep the backing for the next matching task. The next admission
+    // advances the generation and clears the entire aligned block.
     used_bytes -= slot->charge;
     slot->state = State::empty;
     return slot->status;

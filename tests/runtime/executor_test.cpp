@@ -163,7 +163,7 @@ struct FrameProbe {
 constexpr size_t unit = alignof(std::max_align_t);
 } // namespace
 
-TEST(ExecutorRuntimeTest, DeferredAdmissionAllocatesOneFinalFrameAndCapturesArguments) {
+TEST(ExecutorRuntimeTest, DeferredAdmissionReusesOneZeroedFrameAndCapturesArguments) {
     // Both the arguments and saved bytes need padding. The final unit holds the result.
     constexpr size_t saved_bytes = 16383;
     constexpr size_t charge = 4 * unit + 16384;
@@ -188,7 +188,7 @@ TEST(ExecutorRuntimeTest, DeferredAdmissionAllocatesOneFinalFrameAndCapturesArgu
         gloin::workers::Launch launch{};
         driver.schedule(&launch, step, args.data(), args.size(), saved_bytes, sizeof(int));
         ASSERT_FALSE(launch.failed);
-        EXPECT_EQ(probe.calls, attempt);
+        EXPECT_EQ(probe.calls, 1u);
         EXPECT_EQ(probe.bytes, charge);
         // The final allocation already owns the capture, with zero padding,
         // fresh saved storage and a zeroed result, before the first turn.
@@ -205,13 +205,88 @@ TEST(ExecutorRuntimeTest, DeferredAdmissionAllocatesOneFinalFrameAndCapturesArgu
         EXPECT_TRUE(blocked.failed);
         EXPECT_EQ(blocked.code, GLOIN_STD_WOULD_BLOCK);
         EXPECT_EQ(blocked.handle, nullptr);
-        EXPECT_EQ(probe.calls, attempt);
+        EXPECT_EQ(probe.calls, 1u);
         int result = 0;
         driver.join(launch.handle, &result, sizeof(result));
         EXPECT_EQ(result, 42);
         EXPECT_TRUE(driver.empty());
         args.front() = 19;
+        probe.fail = true; // A second allocation would fail.
     }
+}
+
+TEST(ExecutorRuntimeTest, CollectedFramesMatchByAlignedSizeAndClearThePreviousLayout) {
+    FrameProbe probe;
+    Executor exec(2, 3 * unit, probe.allocator());
+    auto finish = [](void *, Wake) noexcept -> Continuation { return {}; };
+    std::array<std::byte, 2 * unit> dirty;
+    dirty.fill(std::byte{91});
+    Task task;
+    // Alternate layouts in a single-task loop. Both sizes fit in the executor.
+    for (size_t size : {unit, 2 * unit}) {
+        ASSERT_EQ(exec.schedule(finish, std::span(dirty).first(size), 0, task), GLOIN_STD_OK);
+        ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+        ASSERT_EQ(exec.collect(task, {}), GLOIN_STD_OK);
+    }
+    EXPECT_EQ(probe.calls, 2u);
+    probe.fail = true;
+    for (size_t size : {2 * unit, unit}) {
+        std::array<std::byte, 2 * unit> result;
+        result.fill(std::byte{13});
+        // A shorter layout has the same aligned charge as its predecessor.
+        const auto count = size - 1;
+        ASSERT_EQ(exec.schedule_frame(finish, {count, 0, count}, {}, task), GLOIN_STD_OK);
+        ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+        ASSERT_EQ(exec.collect(task, std::span(result).first(count)), GLOIN_STD_OK);
+        EXPECT_TRUE(std::all_of(result.begin(), result.begin() + count,
+                                [](std::byte b) { return b == std::byte{}; }));
+        EXPECT_EQ(result[count], std::byte{13});
+    }
+    EXPECT_EQ(probe.calls, 2u);
+}
+
+TEST(ExecutorRuntimeTest, IdleFramesYieldBudgetWithoutDisturbingUncollectedTasks) {
+    FrameProbe probe;
+    Executor exec(3, 6 * unit, probe.allocator());
+    auto finish = [](void *, Wake) noexcept -> Continuation { return {}; };
+    Task small, medium, live;
+    std::byte value{42};
+    auto bytes = std::span(&value, 1);
+    ASSERT_EQ(exec.schedule_frame(finish, {unit, 0, 0}, {}, small), GLOIN_STD_OK);
+    ASSERT_EQ(exec.schedule_frame(finish, {2 * unit, 0, 0}, {}, medium), GLOIN_STD_OK);
+    ASSERT_EQ(exec.schedule_frame(finish, {3 * unit, 0, 1}, {{0, bytes}}, live), GLOIN_STD_OK);
+    for (int i = 0; i < 3; ++i)
+        ASSERT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(small, {}), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(medium, {}), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(live, {}), GLOIN_STD_INVALID);
+    Task replacement = live;
+    EXPECT_EQ(exec.schedule_frame(finish, {3 * unit + 1, 0, 0}, {}, replacement),
+              GLOIN_STD_WOULD_BLOCK);
+    EXPECT_EQ(probe.calls, 3u);
+    // The only block of the right size is still live. The idle pair must
+    // yield all its storage to fit a second block of that size.
+    probe.fail = true;
+    EXPECT_EQ(exec.schedule_frame(finish, {3 * unit, 0, 0}, {}, replacement), GLOIN_STD_NO_MEMORY);
+    EXPECT_EQ(replacement.slot, live.slot);
+    EXPECT_EQ(replacement.generation, live.generation);
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_WOULD_BLOCK);
+    probe.fail = false;
+    ASSERT_EQ(exec.schedule_frame(finish, {3 * unit, 0, 0}, {}, replacement), GLOIN_STD_OK);
+    EXPECT_EQ(probe.calls, 5u);
+    value = std::byte{};
+    EXPECT_EQ(exec.collect(live, bytes), GLOIN_STD_OK);
+    EXPECT_EQ(value, std::byte{42});
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(replacement, {}), GLOIN_STD_OK);
+    // Neither of the original idle blocks could have remained within budget.
+    ASSERT_EQ(exec.schedule_frame(finish, {unit, 0, 0}, {}, small), GLOIN_STD_OK);
+    ASSERT_EQ(exec.schedule_frame(finish, {2 * unit, 0, 0}, {}, medium), GLOIN_STD_OK);
+    EXPECT_EQ(probe.calls, 7u);
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(small, {}), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(medium, {}), GLOIN_STD_OK);
 }
 
 TEST(ExecutorRuntimeTest, DeferredAdmissionFailureKeepsTheSlotAndBudgetAvailable) {
@@ -813,11 +888,16 @@ TEST(ExecutorRuntimeTest, CancelAndCloseRetireOnlyTheAffectedPendingOperations) 
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, peer.sockets), 0);
     size_t queued = 0;
     ASSERT_NO_FATAL_FAILURE(fill_sender(peer.sockets[0], queued));
-    Driver driver(3, 1024, std::exchange(peer.sockets[0], -1));
-    IoRequest req{driver.connection_key(), 0, UINT64_MAX, 1};
+    FrameProbe probe;
+    Driver driver({3, 1024, 1, probe.allocator()});
+    uint64_t key;
+    ASSERT_EQ(driver.attach(std::exchange(peer.sockets[0], -1), key), GLOIN_STD_OK);
+    IoRequest req{key, 0, UINT64_MAX, 1};
     auto reader = start_io(driver, read_byte, req);
     auto writer = start_io(driver, write_byte, req);
     EXPECT_EQ(collect_io(driver, start_io(driver, write_byte, req)), -GLOIN_STD_IN_PROGRESS);
+    EXPECT_EQ(probe.calls, 3u);
+    probe.fail = true; // Reuse both writers while the original read stays parked.
     driver.cancel(writer.handle);
     EXPECT_EQ(collect_io(driver, writer), -GLOIN_STD_CANCELLED);
     auto next = start_io(driver, write_byte, req);
@@ -826,6 +906,7 @@ TEST(ExecutorRuntimeTest, CancelAndCloseRetireOnlyTheAffectedPendingOperations) 
     EXPECT_EQ(collect_io(driver, reader), -GLOIN_STD_CLOSED);
     EXPECT_EQ(collect_io(driver, next), -GLOIN_STD_CLOSED);
     EXPECT_EQ(collect_io(driver, start_io(driver, write_byte, req)), -GLOIN_STD_CLOSED);
+    EXPECT_EQ(probe.calls, 3u);
     EXPECT_TRUE(driver.empty());
 }
 

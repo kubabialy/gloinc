@@ -261,11 +261,19 @@ frame and queues its entry point. One call to `drive_one` dispatches the oldest 
 continuation. A step that suspends returns its next entry point to the executor.
 Its frame, including live locals, stays in place. A matching wake queues it at
 the tail. A completed frame retains its slot and bytes until collection copies
-the result and releases the frame.
+the result and releases the slot and its byte charge.
 
 The runtime preallocates slot and FIFO metadata proportional to the frame
-count. Admission scans the slots and allocates the frame rounded up to
-`alignof(std::max_align_t)`, with one alignment unit for an empty frame.
+count. It rounds each frame up to `alignof(std::max_align_t)`, with one
+alignment unit for an empty frame. Collection leaves the storage in its
+slot for reuse. Admission looks for a free slot with the same aligned
+size, even when the new task has a different layout. An exact match
+leaves the remaining byte budget available for other live tasks.
+On a miss the executor prefers a slot without storage. It releases
+idle blocks as needed before allocating, so live and cached storage
+together never exceed the configured frame bytes. Closing the executor
+frees all retained blocks.
+
 This increment supports trivially copyable frames up to that alignment. The
 result occupies a compiler-sized slot within the frame. Dispatch and wake take constant time
 apart from the task's own work. Each turn supplies a wake key scoped to the
@@ -297,11 +305,13 @@ The bridge reserves a 40-byte request and a 296-byte reply plus bookkeeping per 
 slot on the supported 64-bit targets. The separate frame-byte budget covers
 the aligned header, arguments, spills and completion storage. Before allocating,
 the executor checks the byte ranges, remaining budget and slot availability.
-Each successful schedule allocates one zeroed frame and copies the record
-pointer and captured arguments directly into it. Unused bytes, saved locals
-and result storage start at zero. A capacity failure returns `WOULD_BLOCK`
-without allocating. An allocation failure returns `NO_MEMORY`. Both leave
-the queue, slots and charged bytes unchanged.
+A matching frame is cleared in full and reused without allocation. A miss
+needs one zeroed allocation. Scheduling copies the record pointer and
+captured arguments directly into the frame. Padding, saved locals and
+result storage start at zero. A capacity failure returns `WOULD_BLOCK`
+without allocating. An allocation failure returns `NO_MEMORY` and may
+leave fewer cached blocks. Both leave live tasks, the ready queue and
+charged bytes unchanged.
 
 The native adapter can identify a range of saved storage by byte offset and
 length. The driver validates both against the exact saved size before touching
