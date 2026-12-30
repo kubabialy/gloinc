@@ -310,6 +310,7 @@ class Sema {
     Symbol *module_member(const MemberAccessExpression *member, bool &handled, bool diagnose);
 
     const CallExpression *scheduling = nullptr;
+    void check_task_defer(const DeferStatement *statement, const CallExpression *call);
     std::shared_ptr<Type> standard_record(std::string_view module, std::string_view name);
     std::shared_ptr<Type> check_schedule(const CallExpression *call);
     std::shared_ptr<Type> check_suspend_io(const SuspendExpression *expression);

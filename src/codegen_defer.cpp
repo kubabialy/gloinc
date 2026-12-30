@@ -144,6 +144,16 @@ void CodeGen::prepare_defers(const FunctionDefinition *function) {
 }
 
 void CodeGen::register_defer(const DeferStatement *statement) {
+    if (checked_data && checked_data->task_defers.contains(statement)) {
+        const auto *call = static_cast<const CallExpression *>(statement->call.get());
+        auto target = checked_functions.at(checked_data->task_defers.at(statement));
+        auto captures = gen_call_arguments(call);
+        for (auto [argument, type] : llvm::zip_equal(captures, target.getArgumentTypes()))
+            argument = as_source_value(argument, type);
+        builder.create<gloin::TaskDeferOp>(location(), mlir::FlatSymbolRefAttr::get(target),
+                                            captures);
+        return;
+    }
     if (!checked_data || !defer_head)
         fail("defer requires checked function registration metadata");
     auto found =

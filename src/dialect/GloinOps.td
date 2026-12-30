@@ -721,6 +721,11 @@ def ScheduleOp : Gloin_Op<"schedule"> {
     let results = (outs GloinResult:$handle);
     let hasVerifier = 1;
 }
+def TaskDeferOp : Gloin_Op<"task_defer"> {
+    let summary = "Capture a synchronous call for the terminal exit of this deferred task";
+    let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$captures);
+    let hasVerifier = 1;
+}
 def CancelOp : Gloin_Op<"cancel"> {
     let arguments = (ins GloinPointer:$executor, GloinDeferred:$handle);
     let hasVerifier = 1;

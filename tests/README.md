@@ -141,6 +141,10 @@ timeouts without sleeps. The [write cases](fixtures/executor/writes.gloin)
 echo a byte, check empty and expired writes, and verify all 257 payload bytes
 across a loop of short writes. Rejection cases cover operand types and order,
 the deferred context, unchecked results and a slice reused across suspension.
+The trace verifies reverse-order cleanup after a write and a second read,
+including repeated cancellation. The [cleanup fixture](fixtures/executor/cleanup.gloin)
+checks admission cost, capture timing, success, error details, cancellation
+before entry, implicit return and reuse of a single frame in JIT and native O0/O2.
 
 ## Running and inspecting tests
 

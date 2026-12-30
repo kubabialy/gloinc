@@ -21,7 +21,7 @@ operation at a time.
 | Expression | Creation and first instruction | Observation |
 | --- | --- | --- |
 | `f(x)` | Evaluate arguments and call on the current thread. | Return to the caller. |
-| `defer cleanup(x)` | Capture arguments now. Run cleanup in reverse registration order at normal function exit. | Cleanup finishes on the exiting thread. |
+| `defer cleanup(x)` | Capture arguments now. Run cleanup in reverse registration order on function exit, including cooperative task cancellation. | Cleanup finishes on the exiting thread. |
 | `spawn f(x)` | Copy arguments once in source order, reserve a worker slot and start one OS thread. The worker can finish before launch returns. | The caller consumes its worker handle at join. |
 | `schedule(exec, f(x))` | Copy arguments into an executor-owned frame and enqueue it. The body first runs when the owner drives the executor. | The driver consumes its task handle after driving the executor to completion. |
 | `suspend net.read(connection, deadline)` | Inside a deferred body, attempt a nonblocking read. On would-block, retain the continuation and register for readiness. | Resume the same frame on the same executor thread with one checked outcome. |
@@ -501,7 +501,33 @@ Run it with `gloinc --jit tests/fixtures/executor/two_connections.gloin`.
 still collects the handle exactly once. Repeating the request is harmless.
 Cancellation before terminal completion yields one `result<T>` with
 `status.CANCELLED`, including for a task returning plain `T`. A terminal task
-keeps its original outcome. The current checked subset rejects task defers.
+keeps its original outcome.
+
+### Function cleanup inside a deferred task
+
+Use the ordinary `defer` statement. Each reached call captures its arguments
+immediately. A pending read or write keeps the registrations in the frame.
+After the return value or error is evaluated, or when the driver delivers
+cancellation, the owner runs the registered calls once in reverse order
+before publishing the result. Cancellation before entry runs no cleanup.
+Fatal traps retain the ordinary no-unwind behavior.
+
+```gloin
+def deferred receive(key: net.ConnectionKey, until: time.Deadline) -> result<u64> {
+    defer std.print("finished\n");
+    def r: result<net.ReadChunk> = suspend net.read(key, until);
+    if r.erroneous { return r.error; }
+
+    return r.value.count;
+}
+```
+
+The target must be a synchronous function or static method. Its return type
+cannot be `result<T>`. Capture copied values or string literals. Borrowed method
+receivers, references, slices, nonliteral strings and records carrying borrows
+are rejected. Neither argument evaluation nor cleanup may suspend.
+The executor charges a record per site against the frame budget at admission.
+Registration in a loop is currently rejected.
 
 ### Remaining executor contract
 

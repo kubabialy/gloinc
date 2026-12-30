@@ -1,6 +1,7 @@
 import "@arena";
 import "@net";
 import "@status";
+import "@std";
 import "@task";
 import "@time";
 import "./bulk";
@@ -185,13 +186,20 @@ def fragmented(exec: &const task.Executor, key: net.ConnectionKey, peer: &net.So
     return marked && sent && sample.value == 12450;
 }
 
-// The first owned reply and a private counter must survive the second wait.
+def report_first(value: u8) -> void {
+    if value == 91 { std.print("first;"); }
+}
+
+// The first owned reply, cleanup captures and a private counter survive the second wait.
 def deferred read_both(a: net.ConnectionKey, b: net.ConnectionKey, deadline: time.Deadline) -> result<u8> {
+    defer std.print("start;");
+
     def mut remaining: u64 = 2;
 
     def first: result<net.ReadChunk> = suspend net.read(a, deadline);
     if first.erroneous { return first.error; }
     if first.value.count != 1 { return error("expected a byte on A"); }
+    defer report_first(first.value.bytes[0]);
 
     remaining = remaining - first.value.count;
 
@@ -200,10 +208,12 @@ def deferred read_both(a: net.ConnectionKey, b: net.ConnectionKey, deadline: tim
 
     if ack.erroneous { return ack.error; }
     if ack.value.count != 1 { return error("missing acknowledgement"); }
+    defer std.print("ack;");
 
     def second: result<net.ReadChunk> = suspend net.read(b, deadline);
     if second.erroneous { return second.error; }
     if second.value.count != remaining { return error("expected a byte on B"); }
+    defer std.print("second;");
 
     return first.value.bytes[0] - second.value.bytes[0];
 }
@@ -220,8 +230,11 @@ def sequential(exec: &const task.Executor, a: net.ConnectionKey, b: net.Connecti
     def mut sent: bool            = true;
 
     if cancel {
+        std.print("cancel;");
+        exec.cancel(reader);
         exec.cancel(reader);
     } else {
+        std.print("send;");
         sent = send_byte(right, 49);
     }
 

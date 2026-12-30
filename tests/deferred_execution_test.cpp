@@ -1,6 +1,7 @@
 #include "compiler.h"
 #include "dialect/GloinDialect.h"
 #include "jit_runner.h"
+#include "lowering.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "native_output.h"
 #include "support/cli_fixture.h"
@@ -8,7 +9,24 @@
 #include "llvm/Support/Path.h"
 
 namespace {
-class DeferredExecutionTest : public gloin_test::CliFixture {};
+class DeferredExecutionTest : public gloin_test::CliFixture {
+  protected:
+    void expect_trace(const std::string &file, const std::string &trace) {
+        expect_run(invoke({"--jit", file}), 0, trace);
+        for (const auto *opt : {"-O0", "-O2"}) {
+            SCOPED_TRACE(opt);
+            const auto binary = directory + "/driver";
+            const auto built = invoke_raw({opt, "-o", binary, file});
+            ASSERT_EQ(built.status, 0) << built.err;
+            const auto output = directory + "/trace";
+            const std::optional<llvm::StringRef> redirects[] = {std::nullopt, output, std::nullopt};
+            EXPECT_EQ(llvm::sys::ExecuteAndWait(binary, {binary}, std::nullopt, redirects,
+                                                timeout_seconds),
+                      0);
+            EXPECT_EQ(read(output), trace);
+        }
+    }
+};
 
 // All task operations are in the checked source. The embedding entry only
 // hands its compiled driver to the socket peer, exactly as a host would.
@@ -320,12 +338,64 @@ TEST_F(DeferredExecutionTest, RejectsInvalidWriteFormsAndLiveSlices) {
 TEST_F(DeferredExecutionTest, GloinOwnsTwoConnectionsAndCollectsReadyReaderFirst) {
     const auto source =
         std::string(gloin_test::core_fixtures) + "/../executor/two_connections.gloin";
-    expect_run(invoke({"--jit", source}), 0);
-    for (const auto *opt : {"-O0", "-O2"}) {
-        const auto binary = directory + "/two-connections";
-        const auto built = invoke_raw({opt, "-o", binary, source});
-        ASSERT_EQ(built.status, 0) << built.err;
-        EXPECT_EQ(llvm::sys::ExecuteAndWait(binary, {binary}, std::nullopt, {}, timeout_seconds),
-                  0);
-    }
+    expect_trace(source, "cancel;ack;first;start;send;second;ack;first;start;");
+}
+
+TEST_F(DeferredExecutionTest, TaskDefersCaptureValuesAndDrainOnlyReachedSitesOnce) {
+    const auto file = std::string(gloin_test::core_fixtures) + "/../executor/cleanup.gloin";
+    expect_trace(file, "capture;return;last;copy;outer;capture;copy;outer;void;");
+}
+
+TEST_F(DeferredExecutionTest, TaskDeferVerifierRejectsChangingTheCalleeToAnotherTask) {
+    mlir::MLIRContext context;
+    auto compiled = compile_source(R"(
+        def finish(x: i32) -> void {}
+        def deferred other(x: i32) -> void {}
+        def deferred work(x: i32) -> void { defer finish(x); }
+    )", "task.gloin", context);
+    ASSERT_TRUE(compiled.success());
+    gloin::TaskDeferOp site;
+    compiled.module->walk([&](gloin::TaskDeferOp op) { site = op; });
+    ASSERT_TRUE(site);
+    site.setCalleeAttr(mlir::FlatSymbolRefAttr::get(&context, "other"));
+    Diagnostics diagnostics;
+    EXPECT_FALSE(verify_module(*compiled.module, diagnostics));
+    ASSERT_FALSE(diagnostics.all().empty());
+    EXPECT_NE(diagnostics.all().front().message.find("synchronous callee"), std::string::npos);
+}
+
+TEST_F(DeferredExecutionTest, TaskDeferRejectsBorrowedCapturesSuspensionAndUncheckedResults) {
+    auto reject = [](const std::string &body, const char *why) {
+        mlir::MLIRContext context;
+        auto result = compile_source(R"(
+            import "@net";
+            import "@time";
+            import "@std";
+            def use(p: &const i32) -> void {}
+            def use_slice(p: [const u8]) -> void {}
+            def struct Box {
+                def value: &const i32,
+                def release(self: &const Box) -> void {}
+            }
+            def consume(b: Box) -> void {}
+            def handle(r: result<net.ReadChunk>) -> void { if r.erroneous { return; } }
+            def fail() -> result<i32> { return error("failed"); }
+            def deferred other() -> void {}
+            def deferred bad(k: net.ConnectionKey, d: time.Deadline) -> void {
+                def mut x: i32 = 1;
+            )" + body + "}",
+                                     "reject.gloin", context);
+        std::ostringstream errors;
+        result.diagnostics->render(errors);
+        EXPECT_EQ(result.failed_stage, DiagnosticStage::Semantic) << body;
+        EXPECT_NE(errors.str().find(why), std::string::npos) << errors.str();
+    };
+    reject("defer use(&x);", "borrowed storage");
+    reject("def bytes: [u8; 1] = {1}; defer use_slice(bytes[..]);", "borrowed storage");
+    reject("def b: Box = Box { value: &x }; defer consume(b);", "borrowed storage");
+    reject("def b: Box = Box { value: &x }; defer b.release();", "borrowed receiver");
+    reject("def s: string = \"text\"; defer std.print(s);", "borrowed storage");
+    reject("defer fail();", "result cannot be discarded");
+    reject("defer other();", "must be scheduled");
+    reject("defer handle(suspend net.read(k,d));", "cannot suspend");
 }

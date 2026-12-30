@@ -873,17 +873,19 @@ void Sema::check_statement(const Statement *stmt) {
             log_error("defer requires a checked function body");
             return;
         }
-        if (current_function->is_deferred) {
-            log_error("defer cleanup in a deferred frame is not yet supported");
-            return;
-        }
-        if (!dynamic_cast<const CallExpression *>(defer->call.get())) {
+        const auto *call = dynamic_cast<const CallExpression *>(defer->call.get());
+        if (!call) {
             log_error("defer requires a function or method call");
             return;
         }
-        if (auto type = check_expression(defer->call.get(), std::nullopt, true)) {
+        const auto suspensions = recording->suspensions.size();
+        if (auto type = check_expression(call, std::nullopt, true)) {
             if (dynamic_cast<ResultType *>(type.get()))
                 log_error("A deferred result cannot be discarded");
+            else if (recording->suspensions.size() != suspensions)
+                log_error("defer arguments cannot suspend");
+            else if (current_function->is_deferred)
+                check_task_defer(defer, call);
             else
                 recording->defers[current_function].push_back(defer);
         }
