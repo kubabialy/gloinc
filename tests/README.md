@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1332 tests on Linux** and **1333 on Apple Silicon macOS**.
+CTest discovers **1335 tests on Linux** and **1336 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -81,7 +81,7 @@ CTest discovers **1332 tests on Linux** and **1333 on Apple Silicon macOS**.
 | TimeRandomRuntimeTest | 13 |
 | StandardRuntimeTest | 17 |
 | WorkerRuntimeTest | 1 |
-| ExecutorRuntimeTest | 17 |
+| ExecutorRuntimeTest | 20 |
 | DeferredExecutionTest | 8 |
 | ModuleTest | 29 |
 | OrdinaryStructTest | 14 |
@@ -110,6 +110,10 @@ The [executor runtime tests](runtime/executor_test.cpp) fill a socket's send
 buffer, complete a read on that same socket, then drain the peer to resume
 the writer. They also cover duplicate writers, cancellation, close, expiry,
 empty writes, oversized requests and peer shutdown.
+Admission tests count frame allocations, check aligned captures and zeroed
+storage on reuse, and inject an allocation failure before retrying. Invalid
+ranges, overflow and insufficient remaining capacity leave the queue and
+byte budget unchanged.
 Frame I/O tests reject overflow, alignment padding and empty read ranges,
 check guards and untouched bytes after short reads and EOF, and resume
 a 1 KiB write at a nonzero offset after the peer drains its buffer.

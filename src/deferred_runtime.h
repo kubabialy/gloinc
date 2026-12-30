@@ -9,6 +9,7 @@ class Driver {
   public:
     struct Limits {
         size_t slots, bytes, connections;
+        FrameAllocator allocator{};
     };
     explicit Driver(Limits limits, uint64_t *owner = nullptr);
     // The embedder transfers sole ownership of a connected stream descriptor.

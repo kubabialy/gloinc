@@ -256,8 +256,8 @@ executable retains its loops and uses one pointer-sized stack slot per element.
 
 The first SPEC-042 increment implements the internal executor in
 [`executor_runtime.h`](../src/executor_runtime.h). Its owner sets the frame
-count and aligned byte budget at construction. Scheduling copies a frame and
-queues its entry point. One call to `drive_one` dispatches the oldest ready
+count and aligned byte budget at construction. Scheduling initializes the
+frame and queues its entry point. One call to `drive_one` dispatches the oldest ready
 continuation. A step that suspends returns its next entry point to the executor.
 Its frame, including live locals, stays in place. A matching wake queues it at
 the tail. A completed frame retains its slot and bytes until collection copies
@@ -295,8 +295,14 @@ wakes both slots. Cancellation retires just the cancelled task's operation.
 
 The bridge reserves a 40-byte request and a 296-byte reply plus bookkeeping per configured
 slot on the supported 64-bit targets. The separate frame-byte budget covers
-the aligned argument, spill and completion storage. Admission briefly needs a
-second copy of the admitted frame while transferring it to the executor.
+the aligned header, arguments, spills and completion storage. Before allocating,
+the executor checks the byte ranges, remaining budget and slot availability.
+Each successful schedule allocates one zeroed frame and copies the record
+pointer and captured arguments directly into it. Unused bytes, saved locals
+and result storage start at zero. A capacity failure returns `WOULD_BLOCK`
+without allocating. An allocation failure returns `NO_MEMORY`. Both leave
+the queue, slots and charged bytes unchanged.
+
 The native adapter can identify a range of saved storage by byte offset and
 length. The driver validates both against the exact saved size before touching
 the socket. Padding and completion storage are outside the range.

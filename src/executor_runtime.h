@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <thread>
@@ -30,15 +31,32 @@ struct Continuation {
     bool ready = false; // A buffered reply can resume on the next FIFO turn.
 };
 
+// Optional native backing for frame admission. Return zeroed, free-compatible
+// storage with malloc alignment, or null. The callback must not reenter.
+struct FrameAllocator {
+    void *context = nullptr;
+    void *(*zeroed)(void *, size_t) noexcept = nullptr;
+};
+
 class Executor {
   public:
-    Executor(size_t frame_slots, size_t frame_bytes);
+    Executor(size_t frame_slots, size_t frame_bytes, FrameAllocator allocator = {});
     ~Executor();
     Executor(const Executor &) = delete;
     Executor &operator=(const Executor &) = delete;
 
-    // initial contains the complete trivially copyable frame. Its prefix holds
-    // the terminal result. A failed admission leaves the queue and output alone.
+    // Fill the final, zeroed frame before publication. The parts are borrowed
+    // only during admission. Failure leaves the queue and output untouched.
+    struct Layout {
+        size_t bytes, result_offset, result_bytes;
+    };
+    struct Part {
+        size_t offset;
+        std::span<const std::byte> bytes;
+    };
+    int32_t schedule_frame(Continuation::Step entry, Layout layout,
+                           std::initializer_list<Part> parts, Task &out);
+    // Native callers can also supply a complete trivially copyable frame.
     int32_t schedule(Continuation::Step entry, std::span<const std::byte> initial,
                      size_t result_bytes, Task &out, size_t result_offset = 0);
     int32_t drive_one(); // WOULD_BLOCK when no task is ready. Never waits.
@@ -52,6 +70,7 @@ class Executor {
 
     const std::thread::id owner;
     const size_t byte_limit;
+    const FrameAllocator allocator;
     std::vector<Slot> slots;
     std::vector<size_t> ready;
     size_t head = 0;

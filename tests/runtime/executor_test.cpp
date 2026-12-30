@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdlib>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <string>
@@ -138,6 +139,140 @@ TEST(ExecutorRuntimeTest, SlotsAndAlignedBytesStayChargedUntilCollection) {
         EXPECT_EQ(exec->drive_one(), GLOIN_STD_OK);
         EXPECT_EQ(exec->collect(task, {}), GLOIN_STD_OK);
     }
+}
+
+namespace {
+struct FrameProbe {
+    size_t calls = 0;
+    size_t bytes = 0;
+    bool fail = false;
+    std::byte *frame = nullptr;
+
+    FrameAllocator allocator() {
+        return {this, [](void *context, size_t size) noexcept -> void * {
+                    auto &probe = *static_cast<FrameProbe *>(context);
+                    ++probe.calls;
+                    probe.bytes = size;
+                    probe.frame =
+                        probe.fail ? nullptr : static_cast<std::byte *>(std::calloc(1, size));
+                    return probe.frame;
+                }};
+    }
+};
+
+constexpr size_t unit = alignof(std::max_align_t);
+} // namespace
+
+TEST(ExecutorRuntimeTest, DeferredAdmissionAllocatesOneFinalFrameAndCapturesArguments) {
+    // Both the arguments and saved bytes need padding. The final unit holds the result.
+    constexpr size_t saved_bytes = 16383;
+    constexpr size_t charge = 4 * unit + 16384;
+    FrameProbe probe;
+    Driver driver({2, charge, 0, probe.allocator()});
+    std::array<uint8_t, unit + 1> args{};
+    args.front() = 19;
+    args.back() = 23;
+    auto step = [](const void *input, void *out, void *saved, IoRequest *,
+                   const IoReply *) -> int32_t {
+        const auto *bytes = static_cast<const uint8_t *>(input);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(input) % unit, 0u);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(saved) % unit, 0u);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(out) % unit, 0u);
+        auto *scratch = static_cast<uint8_t *>(saved);
+        EXPECT_TRUE(std::all_of(scratch, scratch + saved_bytes, [](uint8_t b) { return b == 0; }));
+        scratch[saved_bytes - 1] = 77;
+        *static_cast<int *>(out) = bytes[0] + bytes[unit];
+        return step_complete;
+    };
+    for (size_t attempt = 1; attempt <= 2; ++attempt) {
+        gloin::workers::Launch launch{};
+        driver.schedule(&launch, step, args.data(), args.size(), saved_bytes, sizeof(int));
+        ASSERT_FALSE(launch.failed);
+        EXPECT_EQ(probe.calls, attempt);
+        EXPECT_EQ(probe.bytes, charge);
+        // The final allocation already owns the capture, with zero padding,
+        // fresh saved storage and a zeroed result, before the first turn.
+        EXPECT_NE(probe.frame, nullptr);
+        if (probe.frame && probe.bytes == charge) {
+            EXPECT_EQ(probe.frame[unit], std::byte{19});
+            EXPECT_EQ(probe.frame[2 * unit], std::byte{23});
+            EXPECT_TRUE(std::all_of(probe.frame + 2 * unit + 1, probe.frame + charge,
+                                    [](std::byte b) { return b == std::byte{}; }));
+        }
+        args.front() = 0;
+        gloin::workers::Launch blocked{};
+        driver.schedule(&blocked, step, args.data(), args.size(), saved_bytes, sizeof(int));
+        EXPECT_TRUE(blocked.failed);
+        EXPECT_EQ(blocked.code, GLOIN_STD_WOULD_BLOCK);
+        EXPECT_EQ(blocked.handle, nullptr);
+        EXPECT_EQ(probe.calls, attempt);
+        int result = 0;
+        driver.join(launch.handle, &result, sizeof(result));
+        EXPECT_EQ(result, 42);
+        EXPECT_TRUE(driver.empty());
+        args.front() = 19;
+    }
+}
+
+TEST(ExecutorRuntimeTest, DeferredAdmissionFailureKeepsTheSlotAndBudgetAvailable) {
+    FrameProbe probe;
+    Driver driver({1, 2 * unit, 0, probe.allocator()});
+    auto step = [](const void *, void *out, void *, IoRequest *, const IoReply *) -> int32_t {
+        *static_cast<int *>(out) = 42;
+        return step_complete;
+    };
+    gloin::workers::Launch launch{};
+    driver.schedule(&launch, nullptr, nullptr, 0, 0, sizeof(int));
+    EXPECT_TRUE(launch.failed);
+    EXPECT_EQ(launch.code, GLOIN_STD_INVALID);
+    driver.schedule(&launch, step, nullptr, 1, 0, sizeof(int));
+    EXPECT_TRUE(launch.failed);
+    EXPECT_EQ(launch.code, GLOIN_STD_INVALID);
+    driver.schedule(&launch, step, nullptr, 0, SIZE_MAX, sizeof(int));
+    EXPECT_TRUE(launch.failed);
+    EXPECT_EQ(launch.code, GLOIN_STD_WOULD_BLOCK);
+    EXPECT_EQ(probe.calls, 0u);
+    probe.fail = true;
+    driver.schedule(&launch, step, nullptr, 0, 0, sizeof(int));
+    EXPECT_TRUE(launch.failed);
+    EXPECT_EQ(launch.code, GLOIN_STD_NO_MEMORY);
+    EXPECT_EQ(launch.handle, nullptr);
+    EXPECT_EQ(probe.calls, 1u);
+    EXPECT_TRUE(driver.empty());
+    probe.fail = false;
+    driver.schedule(&launch, step, nullptr, 0, 0, sizeof(int));
+    ASSERT_FALSE(launch.failed);
+    EXPECT_EQ(probe.calls, 2u);
+    int result = 0;
+    driver.join(launch.handle, &result, sizeof(result));
+    EXPECT_EQ(result, 42);
+    EXPECT_TRUE(driver.empty());
+}
+
+TEST(ExecutorRuntimeTest, AdmissionValidatesAllRangesBeforeAllocationOrPublication) {
+    FrameProbe probe;
+    Executor exec(1, unit, probe.allocator());
+    auto finish = [](void *, Wake) noexcept -> Continuation { return {}; };
+    Task task{&exec, 7, 9};
+    std::byte byte{73};
+    auto bytes = std::span(&byte, 1);
+    EXPECT_EQ(exec.schedule_frame(finish, {unit, unit, 1}, {}, task), GLOIN_STD_INVALID);
+    EXPECT_EQ(exec.schedule_frame(finish, {unit, 0, 1}, {{0, bytes}, {unit, bytes}}, task),
+              GLOIN_STD_INVALID);
+    EXPECT_EQ(exec.schedule_frame(finish, {unit, 0, 1}, {{SIZE_MAX, bytes}}, task),
+              GLOIN_STD_INVALID);
+    EXPECT_EQ(exec.schedule_frame(finish, {SIZE_MAX, 0, 0}, {}, task), GLOIN_STD_OVERFLOW);
+    EXPECT_EQ(task.slot, 7u);
+    EXPECT_EQ(task.generation, 9u);
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_WOULD_BLOCK);
+    EXPECT_EQ(probe.calls, 0u);
+    ASSERT_EQ(exec.schedule_frame(finish, {unit, unit - 1, 1}, {{unit - 1, bytes}}, task),
+              GLOIN_STD_OK);
+    byte = std::byte{};
+    EXPECT_EQ(probe.calls, 1u);
+    EXPECT_EQ(exec.drive_one(), GLOIN_STD_OK);
+    EXPECT_EQ(exec.collect(task, bytes), GLOIN_STD_OK);
+    EXPECT_EQ(byte, std::byte{73});
 }
 
 namespace {

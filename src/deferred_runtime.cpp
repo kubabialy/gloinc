@@ -65,8 +65,8 @@ struct Driver::Record {
 
 Driver::Driver(Limits bounds, uint64_t *owner)
     : capability(next_key.fetch_add(1)), address(owner ? owner : &capability),
-      executor(bounds.slots, bounds.bytes), limit(bounds.bytes), connections(bounds.connections),
-      previous(active), records(bounds.slots) {
+      executor(bounds.slots, bounds.bytes, bounds.allocator), limit(bounds.bytes),
+      connections(bounds.connections), previous(active), records(bounds.slots) {
     deadlines.reserve(std::min(bounds.slots, 2 * bounds.connections));
     if (!capability)
         std::abort();
@@ -150,6 +150,10 @@ bool Driver::empty() const {
 
 void Driver::schedule(workers::Launch *out, Step step, const void *args, size_t args_size,
                       size_t saved_size, size_t result_size) {
+    if (!step || (args_size && !args)) {
+        fail(*out, "invalid deferred entry or arguments", GLOIN_STD_INVALID);
+        return;
+    }
     size_t end = 0;
     auto free =
         std::find_if(records.begin(), records.end(), [](const Record &r) { return !r.driver; });
@@ -158,7 +162,9 @@ void Driver::schedule(workers::Launch *out, Step step, const void *args, size_t 
         return;
     }
     const size_t arguments = end;
-    if (!append(end, args_size, limit) || !append(end, saved_size, limit)) {
+    const bool args_fit = append(end, args_size, limit);
+    const size_t saved = end;
+    if (!args_fit || !append(end, saved_size, limit)) {
         fail(*out, "deferred frame exceeds executor budget", GLOIN_STD_WOULD_BLOCK);
         return;
     }
@@ -167,19 +173,17 @@ void Driver::schedule(workers::Launch *out, Step step, const void *args, size_t 
         fail(*out, "deferred result exceeds executor budget", GLOIN_STD_WOULD_BLOCK);
         return;
     }
-    std::unique_ptr<std::byte[]> frame(new (std::nothrow) std::byte[end]{});
-    if (!frame) {
-        fail(*out, "cannot allocate deferred frame", GLOIN_STD_NO_MEMORY);
-        return;
-    }
     auto *record = &*free;
-    std::memcpy(frame.get(), &record, sizeof(record));
-    if (args_size)
-        std::memcpy(frame.get() + arguments, args, args_size);
+    const auto header = std::as_bytes(std::span(&record, 1));
+    const std::span<const std::byte> captured{static_cast<const std::byte *>(args), args_size};
     Task task;
-    int32_t code = executor.schedule(run, {frame.get(), end}, result_size, task, output);
+    const auto code = executor.schedule_frame(run, {end, output, result_size},
+                                              {{0, header}, {arguments, captured}}, task);
     if (code) {
-        fail(*out, "cannot admit deferred task", code);
+        fail(*out,
+             code == GLOIN_STD_NO_MEMORY ? "cannot allocate deferred frame"
+                                         : "cannot admit deferred task",
+             code);
         return;
     }
     *record = {};
@@ -187,7 +191,7 @@ void Driver::schedule(workers::Launch *out, Step step, const void *args, size_t 
     record->step = step;
     record->task = task;
     record->args = arguments;
-    record->saved = arguments + (args_size + alignment - 1) / alignment * alignment;
+    record->saved = saved;
     record->saved_size = saved_size;
     record->output = output;
     record->result_size = result_size;
