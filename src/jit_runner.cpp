@@ -90,6 +90,8 @@ mlir::LLVM::LLVMFuncOp validate_entry(mlir::ModuleOp module, Diagnostics &diagno
     for (auto function : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
         if (function.getName() == gloin::tasks::schedule_name ||
             function.getName() == gloin::tasks::cancel_name ||
+            function.getName() == gloin::tasks::defer_alloc_name ||
+            function.getName() == gloin::tasks::defer_free_name ||
             function.getName() == gloin::tasks::collect_name) {
             if (!function.isExternal() ||
                 function.getFunctionType() !=
@@ -244,6 +246,12 @@ ExecutionResult JitRunner::run(mlir::ModuleOp module, const std::vector<std::str
                                              llvm::JITSymbolFlags::Exported);
             symbols[mangle(gloin::tasks::collect_name)] = llvm::orc::ExecutorSymbolDef(
                 llvm::orc::ExecutorAddr::fromPtr(&gloin_task_join), llvm::JITSymbolFlags::Exported);
+            symbols[mangle(gloin::tasks::defer_alloc_name)] = llvm::orc::ExecutorSymbolDef(
+                llvm::orc::ExecutorAddr::fromPtr(&gloin::tasks::gloin_task_defer_alloc),
+                llvm::JITSymbolFlags::Exported);
+            symbols[mangle(gloin::tasks::defer_free_name)] = llvm::orc::ExecutorSymbolDef(
+                llvm::orc::ExecutorAddr::fromPtr(&gloin::tasks::gloin_task_defer_free),
+                llvm::JITSymbolFlags::Exported);
             symbols[mangle("gloin_task_open")] = llvm::orc::ExecutorSymbolDef(
                 llvm::orc::ExecutorAddr::fromPtr(&gloin_task_open), llvm::JITSymbolFlags::Exported);
             symbols[mangle("gloin_task_close")] =

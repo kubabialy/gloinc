@@ -58,6 +58,7 @@ bool after(Operation *wait, OpOperand &use) {
 struct DeferredFrame {
     SmallVector<Operation *> waits;
     SmallVector<TaskDeferOp> defers;
+    llvm::SmallDenseSet<Operation *> repeated;
     llvm::SmallDenseSet<Operation *> frame_io;
     bool snapshot = false;
     SmallVector<StackAllocOp> resume_allocations;
@@ -221,7 +222,7 @@ LogicalResult inspect(func::FuncOp fn, DeferredFrame &plan) {
             if (it.hasCycle())
                 for (auto *block : *it)
                     for (auto op : block->getOps<TaskDeferOp>())
-                        return op.emitOpError("repeated task defer requires dynamic storage");
+                        plan.repeated.insert(op);
     }
     return plan.waits.empty() ? success() : inspectCFG(fn, plan);
 }
@@ -370,19 +371,59 @@ LLVM::LLVMStructType record(OpBuilder &b, ArrayRef<Type> fields) {
     return LLVM::LLVMStructType::getLiteral(b.getContext(), fields);
 }
 
+LLVM::LLVMFuncOp runtime(ModuleOp module, StringRef name);
+
+struct CleanupSite {
+    TaskDeferOp op;
+    func::FuncOp target;
+    LLVM::LLVMStructType entry;
+    size_t field;    // Zero for a site inside a cycle.
+    uint64_t charge; // Extra aligned bytes per dynamic registration.
+};
+
 // The executor clears the saved region on every admission. A null head also
 // covers cancellation before the first instruction and paths skipping a site.
-LLVM::LLVMStructType cleanupLayout(OpBuilder &b, ModuleOp module, ArrayRef<TaskDeferOp> sites) {
+FailureOr<LLVM::LLVMStructType> cleanupLayout(OpBuilder &b, ModuleOp module,
+                                              const DeferredFrame &plan,
+                                              const llvm::DataLayout &layout,
+                                              SmallVectorImpl<CleanupSite> &sites) {
     auto ptr = LLVM::LLVMPointerType::get(b.getContext());
     SmallVector<Type> log{ptr};
-    for (auto site : sites) {
+    for (auto site : plan.defers) {
         auto target = module.lookupSymbol<func::FuncOp>(site.getCallee());
         SmallVector<Type> fields{ptr, b.getI32Type()};
         for (auto attr : target->getAttrOfType<ArrayAttr>("gloin.layout_inputs"))
             fields.push_back(cast<TypeAttr>(attr).getValue());
-        log.push_back(record(b, fields));
+        auto entry = record(b, fields);
+        if (!plan.repeated.contains(site)) {
+            sites.push_back({site, target, entry, log.size(), 0});
+            log.push_back(entry);
+            continue;
+        }
+        auto measured = measure_type_layout(entry, layout);
+        if (!measured) {
+            site.emitError(llvm::toString(measured.takeError()));
+            return failure();
+        }
+        constexpr auto alignment = alignof(std::max_align_t);
+        if (measured->alignment > alignment || measured->size > UINT64_MAX - (alignment - 1)) {
+            site.emitError("unsupported task cleanup layout");
+            return failure();
+        }
+        sites.push_back({site, target, entry, 0, llvm::alignTo(measured->size, alignment)});
     }
     return record(b, log);
+}
+
+void storeFailure(OpBuilder &b, Location loc, LLVM::LLVMStructType completion, Value out,
+                  Value detail) {
+    Value failed = b.create<LLVM::ZeroOp>(loc, completion);
+    failed = b.create<LLVM::InsertValueOp>(
+        loc, failed, b.create<LLVM::ConstantOp>(loc, b.getI1Type(), 1), ArrayRef<int64_t>{0});
+    failed = b.create<LLVM::InsertValueOp>(
+        loc, failed, detail,
+        ArrayRef<int64_t>{static_cast<int64_t>(completion.getBody().size() - 1)});
+    b.create<LLVM::StoreOp>(loc, failed, out);
 }
 
 Value fieldAddress(OpBuilder &b, Location loc, Type layout, Value base, size_t index) {
@@ -392,8 +433,9 @@ Value fieldAddress(OpBuilder &b, Location loc, Type layout, Value base, size_t i
 
 // Only terminal edges reach this loop. In particular a step returning an I/O
 // request must leave the log intact until the task resumes or is cancelled.
-void lowerCleanups(OpBuilder &b, Block *dispatch, Block *cleanup, LLVM::LLVMStructType saved,
-                   size_t field, ArrayRef<TaskDeferOp> sites) {
+LogicalResult lowerCleanups(OpBuilder &b, Block *dispatch, Block *cleanup,
+                            LLVM::LLVMStructType saved, size_t field, ArrayRef<CleanupSite> sites,
+                            LLVM::LLVMStructType completion) {
     auto loc = dispatch->getParentOp()->getLoc();
     auto *body = dispatch->getParent();
     auto layout = cast<LLVM::LLVMStructType>(saved.getBody()[field]);
@@ -402,6 +444,17 @@ void lowerCleanups(OpBuilder &b, Block *dispatch, Block *cleanup, LLVM::LLVMStru
     auto head = fieldAddress(b, loc, layout, log, 0);
     auto ptr = head.getType();
     auto header = record(b, {ptr, b.getI32Type()});
+    auto receipt = record(b, {b.getI1Type(), ptr, completion.getBody().back()});
+    LLVM::LLVMFuncOp allocate, release;
+    Value scratch;
+    if (llvm::any_of(sites, [](const auto &site) { return site.charge != 0; })) {
+        auto module = dispatch->getParentOp()->getParentOfType<ModuleOp>();
+        allocate = runtime(module, defer_alloc_name);
+        release = runtime(module, defer_free_name);
+        if (!allocate || !release)
+            return failure();
+        scratch = b.create<LLVM::AllocaOp>(loc, ptr, receipt, integer(b, loc, 1), 0);
+    }
     auto *select = new Block();
     auto *done = new Block();
     auto *invalid = new Block();
@@ -425,12 +478,32 @@ void lowerCleanups(OpBuilder &b, Block *dispatch, Block *cleanup, LLVM::LLVMStru
     SmallVector<Block *> cases;
     SmallVector<int32_t> indices;
     for (size_t index = 0; index < sites.size(); ++index) {
-        auto site = sites[index];
+        auto [site, target, entry, offset, charge] = sites[index];
         auto where = site.getLoc();
-        auto entry = cast<LLVM::LLVMStructType>(layout.getBody()[index + 1]);
         auto id = static_cast<int32_t>(index);
         b.setInsertionPoint(site);
-        Value slot = fieldAddress(b, where, layout, log, index + 1);
+        Value slot;
+        if (charge) {
+            // All arguments have been evaluated. Failure skips linking this
+            // record but still drains earlier registrations through cleanup.
+            auto *before = site->getBlock();
+            auto *link = before->splitBlock(Block::iterator(site));
+            auto *failed = new Block();
+            body->push_back(failed);
+            b.setInsertionPointToEnd(before);
+            b.create<LLVM::CallOp>(where, allocate, ValueRange{scratch, integer(b, where, charge)});
+            auto result = b.create<LLVM::LoadOp>(where, receipt, scratch);
+            auto error = b.create<LLVM::ExtractValueOp>(where, result, ArrayRef<int64_t>{0});
+            b.create<cf::CondBranchOp>(where, error, failed, ValueRange{}, link, ValueRange{});
+            b.setInsertionPointToEnd(failed);
+            auto detail = b.create<LLVM::ExtractValueOp>(where, result, ArrayRef<int64_t>{2});
+            storeFailure(b, where, completion, dispatch->getArgument(1), detail);
+            b.create<cf::BranchOp>(where, cleanup);
+            b.setInsertionPoint(site);
+            slot = b.create<LLVM::ExtractValueOp>(where, result, ArrayRef<int64_t>{1});
+        } else {
+            slot = fieldAddress(b, where, layout, log, offset);
+        }
         auto link = b.create<LLVM::LoadOp>(where, ptr, head);
         b.create<LLVM::StoreOp>(where, link, fieldAddress(b, where, entry, slot, 0));
         auto code = b.create<LLVM::ConstantOp>(where, b.getI32Type(), id);
@@ -451,8 +524,8 @@ void lowerCleanups(OpBuilder &b, Block *dispatch, Block *cleanup, LLVM::LLVMStru
                                               fieldAddress(b, where, entry, node, i + 2));
             args.push_back(as_source(b, where, arg, type));
         }
-        auto target =
-            site->getParentOfType<ModuleOp>().lookupSymbol<func::FuncOp>(site.getCallee());
+        if (charge)
+            b.create<LLVM::CallOp>(where, release, ValueRange{node, integer(b, where, charge)});
         b.create<func::CallOp>(where, target, args);
         b.create<cf::BranchOp>(where, cleanup);
         site.erase();
@@ -461,6 +534,7 @@ void lowerCleanups(OpBuilder &b, Block *dispatch, Block *cleanup, LLVM::LLVMStru
     SmallVector<ValueRange> operands(cases.size());
     b.create<cf::SwitchOp>(loc, tag, invalid, ValueRange{}, ArrayRef<int32_t>(indices), cases,
                            operands);
+    return success();
 }
 
 void bindFrameValues(OpBuilder &b, Block *dispatch, LLVM::LLVMStructType saved,
@@ -573,7 +647,7 @@ Value transferOutcome(OpBuilder &b, Location loc, Value reply, Type layout, bool
     return b.create<LLVM::InsertValueOp>(loc, result, error, ArrayRef<int64_t>{2});
 }
 
-FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
+FailureOr<Adapter> outline(func::FuncOp fn, Type error, const llvm::DataLayout &layout) {
     DeferredFrame plan;
     if (failed(inspect(fn, plan)))
         return failure();
@@ -615,8 +689,13 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
             spills.push_back(v.getType());
     }
     const auto cleanupField = spills.size();
-    if (!plan.defers.empty())
-        spills.push_back(cleanupLayout(b, fn->getParentOfType<ModuleOp>(), plan.defers));
+    SmallVector<CleanupSite> sites;
+    if (!plan.defers.empty()) {
+        auto log = cleanupLayout(b, fn->getParentOfType<ModuleOp>(), plan, layout, sites);
+        if (failed(log))
+            return failure();
+        spills.push_back(*log);
+    }
     // A single site needs no tag. Preserve its existing admission cost.
     const bool multiple = plan.waits.size() > 1;
     if (multiple)
@@ -647,7 +726,8 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
     if (!plan.defers.empty()) {
         cleanup = new Block();
         body.push_back(cleanup);
-        lowerCleanups(b, dispatch, cleanup, saved, cleanupField, plan.defers);
+        if (failed(lowerCleanups(b, dispatch, cleanup, saved, cleanupField, sites, completion)))
+            return failure();
     }
     auto finish = [&](Location where) {
         if (cleanup)
@@ -749,13 +829,7 @@ FailureOr<Adapter> outline(func::FuncOp fn, Type error) {
     b.setInsertionPointToEnd(cancelled);
     auto failureReply = b.create<LLVM::LoadOp>(loc, replyType, dispatch->getArgument(4));
     auto detail = b.create<LLVM::ExtractValueOp>(loc, failureReply, ArrayRef<int64_t>{2});
-    Value failed = b.create<LLVM::ZeroOp>(loc, completion);
-    failed = b.create<LLVM::InsertValueOp>(
-        loc, failed, b.create<LLVM::ConstantOp>(loc, b.getI1Type(), 1), ArrayRef<int64_t>{0});
-    failed = b.create<LLVM::InsertValueOp>(
-        loc, failed, detail,
-        ArrayRef<int64_t>{static_cast<int64_t>(completion.getBody().size() - 1)});
-    b.create<LLVM::StoreOp>(loc, failed, dispatch->getArgument(1));
+    storeFailure(b, loc, completion, dispatch->getArgument(1), detail);
     finish(loc);
     b.setInsertionPointToEnd(enter);
     dispatchResume(b, loc, start, dispatch->getArgument(4), tag, resumes);
@@ -784,6 +858,8 @@ LLVM::LLVMFunctionType gloin::tasks::runtime_type(MLIRContext *ctx, StringRef na
     auto v = LLVM::LLVMVoidType::get(ctx);
     if (name == schedule_name)
         return LLVM::LLVMFunctionType::get(v, {ptr, ptr, ptr, ptr, n, n, n}, false);
+    if (name == defer_alloc_name || name == defer_free_name)
+        return LLVM::LLVMFunctionType::get(v, {ptr, n}, false);
     if (name == cancel_name)
         return LLVM::LLVMFunctionType::get(v, {ptr, ptr}, false);
     assert(name == collect_name);
@@ -816,7 +892,7 @@ LogicalResult gloin::tasks::lower(ModuleOp module) {
     auto receipt = record(b, {b.getI1Type(), ptr, error});
     llvm::StringMap<Adapter> adapters;
     for (auto fn : entries) {
-        auto a = outline(fn, error);
+        auto a = outline(fn, error, layout);
         if (failed(a))
             return failure();
         adapters.try_emplace(fn.getName(), *a);

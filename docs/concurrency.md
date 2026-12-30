@@ -526,8 +526,18 @@ The target must be a synchronous function or static method. Its return type
 cannot be `result<T>`. Capture copied values or string literals. Borrowed method
 receivers, references, slices, nonliteral strings and records carrying borrows
 are rejected. Neither argument evaluation nor cleanup may suspend.
-The executor charges a record per site against the frame budget at admission.
-Registration in a loop is currently rejected.
+For each site outside a loop the executor reserves one record in the frame
+at admission. A site in a loop registers a separate copy on every visit.
+`continue` and `break` leave those copies pending until function exit.
+Each loop record uses the same executor byte budget and can require a heap
+allocation. It is released immediately before its cleanup call. A single-slot
+executor can use spare space at the end of a larger retained frame.
+
+If a loop registration exceeds capacity, the task stops with
+`status.WOULD_BLOCK`. Allocation failure yields `status.NO_MEMORY`. The failed
+registration is never linked. All earlier registrations still run, and the
+owner collects the error through `drive_and_join`, including for a task
+declared to return plain `T`.
 
 ### Remaining executor contract
 
@@ -610,7 +620,8 @@ arena slice in the same example must fail checking.
 | --- | --- |
 | Worker launch | Copy argument representation bytes, reserve one task record, aligned result storage, one native thread and its host stack. Report stack reservation and actual commitment separately for each host. |
 | Worker join | May wait indefinitely for work. Copy out at most the result representation and reap the native thread once. |
-| Schedule | Charge the compiler-known frame size including live locals, read storage, defers and result slot. One ready entry per frame. No native thread per task. |
+| Schedule | Charge the compiler-known frame size including live locals, read storage, fixed defer sites and result slot. One ready entry per frame. No native thread per task. |
+| Loop defer | Charge one aligned record per reached registration until it is popped. The frame and all records share the executor byte limit. |
 | Pending read | One registration. The two-argument read uses the inline 256-byte reply. A destination range uses the task's private array. |
 | Pending write | One registration. Use a private array directly or share a single 256-byte snapshot for other sources. The frame stays charged until collection. |
 | Driver turn | One continuation followed by readiness processing bounded by the socket/registration limits. User code between suspension points has no time bound. |

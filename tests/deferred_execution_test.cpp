@@ -338,12 +338,14 @@ TEST_F(DeferredExecutionTest, RejectsInvalidWriteFormsAndLiveSlices) {
 TEST_F(DeferredExecutionTest, GloinOwnsTwoConnectionsAndCollectsReadyReaderFirst) {
     const auto source =
         std::string(gloin_test::core_fixtures) + "/../executor/two_connections.gloin";
-    expect_trace(source, "cancel;ack;first;start;send;second;ack;first;start;");
+    expect_trace(source, "162;48;cancel;ack;first;one;zero;start;"
+                         "send;second;ack;first;one;zero;start;");
 }
 
 TEST_F(DeferredExecutionTest, TaskDefersCaptureValuesAndDrainOnlyReachedSitesOnce) {
     const auto file = std::string(gloin_test::core_fixtures) + "/../executor/cleanup.gloin";
-    expect_trace(file, "capture;return;last;copy;outer;capture;copy;outer;void;");
+    expect_trace(file, "capture;return;last;copy;outer;capture;copy;outer;void;"
+                       "one;outer;one;outer;");
 }
 
 TEST_F(DeferredExecutionTest, TaskDeferVerifierRejectsChangingTheCalleeToAnotherTask) {
@@ -352,7 +354,8 @@ TEST_F(DeferredExecutionTest, TaskDeferVerifierRejectsChangingTheCalleeToAnother
         def finish(x: i32) -> void {}
         def deferred other(x: i32) -> void {}
         def deferred work(x: i32) -> void { defer finish(x); }
-    )", "task.gloin", context);
+    )",
+                                   "task.gloin", context);
     ASSERT_TRUE(compiled.success());
     gloin::TaskDeferOp site;
     compiled.module->walk([&](gloin::TaskDeferOp op) { site = op; });

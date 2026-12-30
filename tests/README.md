@@ -145,6 +145,9 @@ The trace verifies reverse-order cleanup after a write and a second read,
 including repeated cancellation. The [cleanup fixture](fixtures/executor/cleanup.gloin)
 checks admission cost, capture timing, success, error details, cancellation
 before entry, implicit return and reuse of a single frame in JIT and native O0/O2.
+Loop registrations span multiple reads and writes. Exhaustion partway through
+a loop drains the earlier copies and preserves capacity for the next task.
+Runtime tests also inject an allocation failure and check idle-frame eviction.
 
 ## Running and inspecting tests
 

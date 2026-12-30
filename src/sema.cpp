@@ -587,6 +587,7 @@ std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *f
     if (recording && !current_module &&
         (sym.name == "malloc" || sym.name == "free" || sym.name == "gloin_task_schedule" ||
          sym.name == "gloin_task_cancel" || sym.name == "gloin_task_join" ||
+         sym.name == "gloin_task_defer_alloc" || sym.name == "gloin_task_defer_free" ||
          sym.name == "gloin_worker_launch" || sym.name == "gloin_worker_join" ||
          arena_operation(sym.name, arena_runtime_names) ||
          memory_operation(sym.name, memory_runtime_names) ||

@@ -90,6 +90,37 @@ def over_budget(exec: &const task.Executor) -> bool {
     return false;
 }
 
+def report(bytes: [u8; 256]) -> void {
+    if bytes[0] == 1 { std.print("one;"); }
+    if bytes[0] == 2 { std.print("two;"); }
+}
+
+def deferred exhaust() -> i32 {
+    defer std.print("outer;");
+
+    def mut bytes: [u8; 256] = zeroed;
+
+    // One dynamic record fits the budget. The second cannot be linked.
+    while bytes[0] < 2 {
+        bytes[0] = bytes[0] + 1;
+        defer report(bytes);
+    }
+
+    return 0;
+}
+
+def checked_failure(exec: &const task.Executor) -> bool {
+    def admission: result<task.Deferred<i32>> = schedule(exec, exhaust());
+    if admission.erroneous { return false; }
+
+    def h: task.Deferred<i32> = admission.value;
+    def outcome: result<i32>  = exec.drive_and_join(h);
+
+    if outcome.erroneous { return outcome.error.code == status.WOULD_BLOCK; }
+
+    return false;
+}
+
 def main() -> i32 {
     def mut owner: task.Executor = task.Executor.closed();
     def opened: result<void>     = owner.open(1, 512, 1);
@@ -98,7 +129,7 @@ def main() -> i32 {
 
     // Reuse a single frame, including cancellation before the first registration.
     def ok: bool = over_budget(&owner) && trial(&owner, false, false) && trial(&owner, false, true)
-        && trial(&owner, true, false) && implicit_return(&owner);
+        && trial(&owner, true, false) && implicit_return(&owner) && checked_failure(&owner) && checked_failure(&owner);
     def closed: result<void> = owner.close();
 
     if closed.erroneous { return 2; }
