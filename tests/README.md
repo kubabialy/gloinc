@@ -8,7 +8,7 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1333 tests on Linux** and **1334 on Apple Silicon macOS**.
+CTest discovers **1334 tests on Linux** and **1335 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
@@ -46,7 +46,7 @@ CTest discovers **1333 tests on Linux** and **1334 on Apple Silicon macOS**.
 | ArrayStringTest | 4 |
 | UnlessTest | 1 |
 | JitRunnerTest | 19 |
-| CliTest | 40 on Linux, 41 on Apple Silicon (includes Mach-O deployment target coverage) |
+| CliTest | 41 on Linux, 42 on Apple Silicon (includes Mach-O deployment target coverage) |
 | StandardModuleTest | 17 |
 | StandardLibraryTest | 26 |
 | StringLibraryTest | 22 |
@@ -117,8 +117,10 @@ malformed IR and the platform C ABI. They distinguish same-named handles
 from different modules and reject attempts to access their storage.
 They compare narrow arguments and results,
 register and stack arguments, and discarded nonfinite results against a
-[separately built C library](support/c_abi.c). The [local package](../examples/c_ffi/main.gloin)
-exercises a static archive, a shared library, null handles, failure cleanup
+[separately built C library](support/c_abi.c). C also checks that a borrowed
+read-only handle retains its address through an array and a generic wrapper.
+The [local package](../examples/c_ffi/main.gloin)
+exercises a static archive, a shared library, owned handles, null handles, failure cleanup
 and byte-buffer guards in native and JIT execution. Filter with
 `ctest --test-dir build -R 'CImport' --output-on-failure`.
 

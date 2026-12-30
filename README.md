@@ -108,7 +108,7 @@ remaining release gates.
 The [0.4.0 roadmap](docs/roadmap-0.4.0.md) starts the standard-library work
 with monotonic deadlines and defines the design and validation work for concurrency.
 The [development C import guide](docs/c-ffi.md) covers checked signatures,
-explicit linking and a local package that wraps a C library.
+opaque handles, explicit linking and a local package that wraps a C library.
 The [0.2.0 development record](docs/release-0.2.0-draft.md) preserves the earlier
 switch/match, `result<T>` migration, and compiler validation work. The
 [compiler validation record](docs/compiler-validation.md) documents correctness

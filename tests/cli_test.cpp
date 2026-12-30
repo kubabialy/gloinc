@@ -122,6 +122,31 @@ TEST_F(CliTest, CImportsMatchThePlatformCCompilerAcrossRegisterAndStackArguments
     }
 }
 
+TEST_F(CliTest, CImportsRoundTripBorrowedOpaqueHandlesThroughGenericStorage) {
+    const auto file = source(R"(
+        import "@memory";
+        def extern "C" struct Probe;
+        def extern "C" probe_borrow(available: i32) -> *const Probe;
+        def extern "C" probe_read(handle: *const Probe) -> i32;
+        def struct Box<T> { def value: T, }
+        def main() -> i32 {
+            if memory.size_of<*const Probe>() != memory.size_of<*u8>() { return 1; }
+            if memory.align_of<*const Probe>() != memory.align_of<*u8>() { return 2; }
+            def handles: [*const Probe; 2] = {probe_borrow(0), probe_borrow(1)};
+            if handles[0] != null || handles[1] == null { return 3; }
+            def box: Box<*const Probe> = Box<*const Probe> { value: handles[1] };
+            if box.value != probe_borrow(1) { return 4; }
+            return probe_read(box.value);
+        }
+    )");
+    expect_run(invoke_raw({"--jit", "--link", GLOIN_TEST_C_ABI, file}), 42);
+    const auto executable = directory + "/borrowed";
+    for (const auto *level : {"-O0", "-O2"}) {
+        expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10), 42);
+    }
+}
+
 TEST_F(CliTest, CImportsTrapOnDiscardedNonfiniteResults) {
     const auto file = source(R"(def extern "C" probe_float(finite: i32) -> f32;
                                 def main() -> i32 { probe_float(0); return 42; })");
@@ -156,7 +181,7 @@ TEST_F(CliTest, CImportsRequireExplicitJitLibrariesAndReportMissingSymbolsBefore
                  "Cannot load JIT shared library");
     const auto missing = invoke_raw({"--run", "--link", GLOIN_TEST_C_ABI, c_example()});
     expect_error(missing, 1, "Cannot resolve C import 'ramp_open'");
-    EXPECT_NE(missing.err.find("ramp.gloin:1:1:"), std::string::npos) << missing.err;
+    EXPECT_NE(missing.err.find("ramp.gloin:3:1:"), std::string::npos) << missing.err;
 }
 
 TEST_F(CliTest, CImportLinkErrorsPreserveInputsAndExistingOutput) {

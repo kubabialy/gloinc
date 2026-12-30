@@ -16,3 +16,13 @@ double probe_mixed(int32_t i, uint32_t u, int64_t wide, uint64_t bits, float a, 
 }
 
 float probe_float(int32_t finite) { return finite ? -0.5f : INFINITY; }
+
+// The library owns the object. Its address must survive the round trip unchanged.
+struct probe {
+    int32_t value;
+};
+static const struct probe shared = {42};
+
+const struct probe *probe_borrow(int32_t available) { return available ? &shared : 0; }
+
+int32_t probe_read(const struct probe *handle) { return handle == &shared ? handle->value : -1; }
