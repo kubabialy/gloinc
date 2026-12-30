@@ -97,6 +97,10 @@ that the storage is initialized, aligned, live, and large enough for every
 access. A null value is valid only where the C API permits it. Passing a
 pointer neither pins storage nor transfers ownership automatically.
 
+The ramp package uses a private `*u8` as an opaque handle by convention.
+Only its C implementation interprets the bytes. Gloin does not distinguish
+the handle from any other `*u8`, so keep it inside the wrapper.
+
 Follow the library's rules for retention and cleanup. For a handle returned
 as a pointer, check for null before use, call the matching close function
 exactly once and keep any borrowed storage alive until the last use. Use

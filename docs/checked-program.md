@@ -92,7 +92,14 @@ values and indirect calls are unsupported. Void calls can appear as expression
 statements only. Ordinary non-void call results can be discarded; built-in
 [`result<T>`](results.md) values must be bound and checked.
 
-Every non-void function must return a matching value on all structurally reachable
+[C imports](c-ffi.md) participate in signature collection and ordinary call
+checking. The checked program maps each imported C name to one symbol ID
+across the module graph. Only this ID receives C linkage. A root Gloin
+definition with the same spelling as another module's import keeps its own
+identity. Imports have no body, and worker validation rejects any call path
+that reaches one.
+
+Every non-void function definition must return a matching value on all structurally reachable
 paths. Void functions allow bare returns and fallthrough, which codegen turns
 into a zero-result return. Both returning arms of an `if` end the enclosing
 path; loops retain a possible zero-iteration path even with a literal `true`
