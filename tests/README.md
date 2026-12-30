@@ -8,20 +8,20 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1314 tests on Linux** and **1315 on Apple Silicon macOS**.
+CTest discovers **1319 tests on Linux** and **1320 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
 | LexerTest | 34 |
 | DiagnosticsTest | 20 |
 | CheckedProgramTest | 13 |
-| ParserTest | 53 |
+| ParserTest | 54 |
 | ScopeTest | 11 |
 | VariablesTest | 17 |
 | NumericTest | 12 |
 | EndianTest | 7 |
 | PackedTest | 36 |
-| FunctionsTest | 12 |
+| FunctionsTest | 14 |
 | OperatorsTest | 17 |
 | ControlFlowTest | 12 |
 | ForUnlessTest | 15 |
@@ -83,13 +83,13 @@ CTest discovers **1314 tests on Linux** and **1315 on Apple Silicon macOS**.
 | WorkerRuntimeTest | 1 |
 | ExecutorRuntimeTest | 6 |
 | DeferredExecutionTest | 3 |
-| ModuleTest | 29 |
+| ModuleTest | 30 |
 | OrdinaryStructTest | 14 |
 | EnumTest | 3 |
 | PointerTest | 20 |
 | MethodTest | 19 |
 | DeferTest | 24 |
-| CoreAcceptanceTest | 195 |
+| CoreAcceptanceTest | 196 |
 | E2ETest | 31 |
 | ExternalRunnerTest | 8 |
 

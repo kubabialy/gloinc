@@ -16,6 +16,7 @@ ctest --test-dir build -j 4 --no-tests=error -R '^CoreAcceptanceTest\.' --output
 
 | Contract | Source fixtures |
 | --- | --- |
+| C imports reject by-value Gloin records, including in unused declarations | [aggregate parameter](reject/c_import_aggregate.gloin) |
 | Overlap-safe ordinary slice copies, short destinations, shallow referents and packed representation bytes in JIT/native modes | [all small range pairs](run/slice_copy.gloin), [element values](run/slice_copy_values.gloin) |
 | Explicit packed bit order, exact bytes, narrow values, spare-bit copies, generic methods, and internal calls in JIT/native modes | [packed layouts](run/packed.gloin) |
 | Endian-qualified integer values and padding-preserving aggregate calls | [endianness](run/endian.gloin) |

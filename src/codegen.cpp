@@ -274,6 +274,8 @@ mlir::Location CodeGen::location() {
 
 mlir::func::FuncOp CodeGen::declare_function(const FunctionDefinition *func_def) {
     DiagnosticScope source(current_span, func_def->span);
+    if (func_def->is_extern_c && !checked_data)
+        fail("C imports require checked signatures");
     std::vector<mlir::Type> argTypes;
     std::vector<mlir::Attribute> layoutInputs;
     for (const auto &param : func_def->parameters) {
@@ -311,6 +313,12 @@ mlir::func::FuncOp CodeGen::declare_function(const FunctionDefinition *func_def)
     }
     auto funcOp = builder.create<mlir::func::FuncOp>(location(), emitted_name, funcType);
     if (checked_data) {
+        if (checked_data->is_c_import(checked_binding(func_def->name.get()))) {
+            // MLIR declarations have private symbol visibility inside the module.
+            // Conversion still emits an external C declaration in LLVM.
+            funcOp.setPrivate();
+            funcOp->setAttr("gloin.extern_c", builder.getUnitAttr());
+        }
         if (checked_data->deferred_functions.contains(checked_binding(func_def->name.get())))
             funcOp->setAttr("gloin.deferred", builder.getUnitAttr());
         if (checked_data->spawnable_functions.contains(checked_binding(func_def->name.get())))

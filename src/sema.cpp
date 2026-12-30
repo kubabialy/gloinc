@@ -5,6 +5,18 @@
 #include <iostream>
 
 namespace {
+bool c_import_value(const ValueType &type) {
+    // A foreign pointer can be null. Never implicitly promise a reference,
+    // adopt an aggregate layout, or expose a Gloin descriptor to C.
+    if (type.is_pointer() && (type.pointers.size() != 1 || !type.pointers.front().nullable))
+        return false;
+    const auto &info = core_type_info(type.scalar);
+    if (info.is_integer && info.byte_order == ByteOrder::Native &&
+        info.bits == integer_storage_bits(info.bits))
+        return type.is_pointer() || info.bits >= 32;
+    return type == CoreType::F32 || type == CoreType::F64;
+}
+
 bool zeroable_array_element(const std::shared_ptr<Type> &type) {
     if (const auto *array = dynamic_cast<const ArrayType *>(type.get()))
         return array->length == 0 || zeroable_array_element(array->element);
@@ -536,8 +548,13 @@ bool Sema::check_program(const std::vector<std::unique_ptr<Statement>> &program)
 std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *func_def) {
     DiagnosticScope location(current_span, func_def->span);
     // Resolve return type
-    if (!func_def->name || !func_def->return_type || !func_def->body) {
+    if (!func_def->name || !func_def->return_type || (!func_def->body && !func_def->is_extern_c)) {
         log_error("Incomplete function declaration");
+        return nullptr;
+    }
+    if (func_def->is_extern_c &&
+        (!recording || func_def->body || func_def->is_spawnable || func_def->is_deferred)) {
+        log_error("A C import requires a checked, bodyless function declaration");
         return nullptr;
     }
     if (recording && !func_def->generic_params.empty()) {
@@ -583,9 +600,35 @@ std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *f
     sym.type = func_type;
     if (!define_symbol(func_def->name.get(), sym, SymbolKind::Function))
         return nullptr;
+    if (func_def->is_extern_c) {
+        const auto id = recording->bindings.at(func_def->name.get());
+        const auto &signature = recording->symbols.at(id);
+        if (sym.name == "main" || sym.name == "malloc" || sym.name == "free" ||
+            sym.name.starts_with("gloin_") || sym.name.starts_with("_mlir_")) {
+            log_error("Reserved C symbol '" + sym.name + "'");
+            return nullptr;
+        }
+        if (!recording->c_imports.emplace(sym.name, id).second) {
+            log_error("Duplicate C import '" + sym.name + "' across modules");
+            return nullptr;
+        }
+        auto check_type = [&](const Identifier *annotation, const ValueType &type) {
+            if (!c_import_value(type)) {
+                DiagnosticScope where(current_span, annotation->span);
+                log_error("Unsupported C ABI type '" + annotation->value + "' in '" + sym.name +
+                          "'");
+            }
+        };
+        if (signature.type != CoreType::Void)
+            check_type(func_def->return_type.get(), signature.type);
+        for (size_t i = 0; i < signature.parameters.size(); ++i)
+            check_type(func_def->parameters[i].type.get(), signature.parameters[i]);
+        return func_type;
+    }
     // Keep source functions independent of the defer bookkeeping's native ABI.
     if (recording && !current_module &&
-        (sym.name == "malloc" || sym.name == "free" || sym.name == "gloin_task_schedule" ||
+        (recording->c_imports.contains(sym.name) || sym.name == "malloc" || sym.name == "free" ||
+         sym.name == "gloin_task_schedule" ||
          sym.name == "gloin_task_cancel" || sym.name == "gloin_task_join" ||
          sym.name == "gloin_worker_launch" || sym.name == "gloin_worker_join" ||
          arena_operation(sym.name, arena_runtime_names) ||
@@ -860,7 +903,8 @@ void Sema::check_statement(const Statement *stmt) {
                 check_statement(s.get());
             }
         }
-        if (recording && !current_return_type->equals(*get_builtin_type("void")) && falls_through)
+        if (recording && !func_def->is_extern_c &&
+            !current_return_type->equals(*get_builtin_type("void")) && falls_through)
             log_error("Non-void function '" + func_def->name->value +
                       "' can reach the end without returning a value");
         leave_scope();

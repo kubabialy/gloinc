@@ -160,5 +160,6 @@ std::unique_ptr<FunctionDefinition> clone_function(const FunctionDefinition &fun
                                              function.is_deferred, function.generic_params);
     result->is_public = function.is_public;
     result->is_static = function.is_static;
+    result->is_extern_c = function.is_extern_c;
     return result;
 }

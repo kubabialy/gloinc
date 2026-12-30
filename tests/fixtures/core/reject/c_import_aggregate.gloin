@@ -1,0 +1,10 @@
+def struct Pair {
+    def x: i32,
+    def y: i32,
+}
+
+def extern "C" consume(pair: Pair) -> void;
+
+def main() -> i32 {
+    return 0;
+}

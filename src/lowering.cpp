@@ -68,7 +68,7 @@ struct PruneGloinFunctionsPass
                 worklist.push_back(op);
         };
         for (auto function : module.getOps<mlir::func::FuncOp>()) {
-            if (!function.isExternal())
+            if (!function.isExternal() || function->hasAttr("gloin.extern_c"))
                 candidates.insert(function);
             // Keep native entry collisions visible to the existing ABI check,
             // even if the offending source function is otherwise unused.

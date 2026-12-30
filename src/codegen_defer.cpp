@@ -101,6 +101,8 @@ mlir::Value CodeGen::emit_checked_function_call(mlir::func::FuncOp function,
     if (!call.getNumResults())
         return {};
     auto result = call.getResult(0);
+    if (function->hasAttr("gloin.extern_c") && mlir::isa<mlir::FloatType>(result.getType()))
+        builder.create<gloin::RequireFiniteOp>(location(), result);
     return result;
 }
 

@@ -43,6 +43,36 @@ void verifies(const std::string &source, CompilationMode mode = CompilationMode:
 }
 } // namespace
 
+TEST(FunctionsTest, CImportsCheckSignaturesEvenWhenUnused) {
+    verifies(R"(def extern "C" probe(i: int, n: usize, p: *const u8, out: *i16, f: f32) -> f64;
+                def extern "C" open_handle() -> *u8;
+                def extern "C" close_handle(p: *u8) -> void;
+                def use() -> void { close_handle(open_handle()); })");
+    for (const std::string type :
+         {"bool", "string", "error", "result<i32>", "[u8]", "[u8; 2]", "i13", "be_u32", "le_i64",
+          "*be_u16", "*string", "**u8", "&u8", "&const i32", "Data", "*Data"}) {
+        const std::string prefix = R"(def struct Data { def x: i32, } def extern "C" f()";
+        rejects(prefix + "x: " + type + ") -> void;", "Unsupported C ABI type");
+        rejects(prefix + ") -> " + type + ";", "Unsupported C ABI type");
+    }
+    for (const std::string name : {"main", "malloc", "free", "gloin_task_open", "_mlir_main"})
+        rejects("def extern \"C\" " + name + "() -> i32;", "Reserved C symbol");
+    rejects(R"(def extern "C" f(x: i32, x: i32) -> i32;)", "Duplicate declaration");
+}
+
+TEST(FunctionsTest, CImportsKeepCallAndWorkerChecks) {
+    const std::string prefix = R"(def extern "C" fill(p: *u8, n: u64) -> i32; )";
+    rejects(prefix + "def test() -> i32 { return fill(null); }", "number of arguments");
+    rejects(prefix + "def test(p: *const u8) -> i32 { return fill(p, 1); }",
+            "Argument 1 type mismatch");
+    rejects(prefix + "def test(n: i64) -> i32 { return fill(null, n); }",
+            "Argument 2 type mismatch");
+    rejects(R"(def extern "C" read_state() -> i32;
+               def helper() -> i32 { return read_state(); }
+               def spawnable work() -> i32 { return helper(); })",
+            "C imports cannot run on a worker");
+}
+
 TEST(FunctionsTest, ReturnValuesMustMatchCanonicalTypes) {
     for (const auto &info : core_types) {
         if (info.id == CoreType::Void)

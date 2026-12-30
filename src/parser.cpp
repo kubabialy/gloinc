@@ -396,6 +396,17 @@ std::unique_ptr<Statement> GloinParser::parse_def_statement_impl() {
             fail("Visibility is not allowed on local declarations");
         advance_token();
     }
+    if (accept(GLOIN_TOKEN_EXTERN)) {
+        if (block_depth)
+            fail("C imports must be declared at file scope");
+        if (current_token.type != GLOIN_TOKEN_STRING_LITERAL ||
+            decode_string_literal(current_token.literal) != "C")
+            fail("Expected \"C\" after extern");
+        advance_token();
+        auto function = parse_function_definition_impl(false, false, true);
+        function->is_public = is_public;
+        return function;
+    }
     bool is_const = accept(GLOIN_TOKEN_CONST);
     bool spawnable = false, deferred = false;
     if (!is_const && (current_token.type == GLOIN_TOKEN_SPAWNABLE ||
@@ -622,10 +633,12 @@ std::unique_ptr<VariableDeclaration> GloinParser::parse_variable_declaration_imp
                                                  std::move(initializer));
 }
 
-std::unique_ptr<FunctionDefinition> GloinParser::parse_function_definition_impl(bool spawnable,
-                                                                                bool deferred) {
+std::unique_ptr<FunctionDefinition>
+GloinParser::parse_function_definition_impl(bool spawnable, bool deferred, bool is_extern_c) {
     auto name = parse_name();
     auto generics = parse_generic_params();
+    if (is_extern_c && !generics.empty())
+        fail("C imports cannot be generic");
     if (mode == ParseMode::Core && deferred && !generics.empty())
         fail("Generic deferred functions are not supported");
     expect(GLOIN_TOKEN_LPAREN, "Expected '(' after function name");
@@ -641,6 +654,13 @@ std::unique_ptr<FunctionDefinition> GloinParser::parse_function_definition_impl(
     expect(GLOIN_TOKEN_RPAREN, "Expected ',' or ')' after parameter");
     expect(GLOIN_TOKEN_ARROW, "Expected '->' and explicit return type");
     auto result = parse_type();
+    if (is_extern_c) {
+        expect(GLOIN_TOKEN_SEMICOLON, "Expected ';' instead of a body for a C import");
+        auto function = std::make_unique<FunctionDefinition>(std::move(name), std::move(params),
+                                                             std::move(result), nullptr);
+        function->is_extern_c = true;
+        return function;
+    }
     auto body = parse_block_statement();
     return std::make_unique<FunctionDefinition>(std::move(name), std::move(params),
                                                 std::move(result), std::move(body), spawnable,
