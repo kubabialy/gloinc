@@ -315,6 +315,66 @@ TEST(ExecutorRuntimeTest, IdleFramesYieldBudgetWithoutDisturbingUncollectedTasks
     EXPECT_EQ(exec.collect(medium, {}), GLOIN_STD_OK);
 }
 
+TEST(ExecutorRuntimeTest, LoopCleanupSharesFrameBudgetAndReleasesInReverseOrder) {
+    // Prime the cache with a large task. A single slot can use its spare tail.
+    // With two slots the idle block must yield to the live task's cleanup.
+    for (size_t slots : {1, 2}) {
+        SCOPED_TRACE(slots);
+        FrameProbe probe;
+        Driver driver({slots, 6 * unit, 0, probe.allocator()});
+        auto finish = [](const void *, void *, void *, IoRequest *, const IoReply *) -> int32_t {
+            return step_complete;
+        };
+        auto step = [](const void *, void *, void *, IoRequest *, const IoReply *) -> int32_t {
+            gloin::workers::Launch a{}, b{}, extra{};
+            gloin_task_defer_alloc(&a, unit);
+            gloin_task_defer_alloc(&b, 3 * unit);
+            EXPECT_EQ(a.failed, 0);
+            EXPECT_EQ(b.failed, 0);
+            EXPECT_NE(a.handle, b.handle);
+            gloin_task_defer_alloc(&extra, unit);
+            EXPECT_TRUE(extra.failed);
+            EXPECT_EQ(extra.code, GLOIN_STD_WOULD_BLOCK);
+            gloin_task_defer_free(b.handle, 3 * unit);
+            gloin_task_defer_free(a.handle, unit);
+            return step_complete;
+        };
+        int out = 0;
+        gloin::workers::Launch task{};
+        driver.schedule(&task, finish, nullptr, 0, 4 * unit, sizeof(out));
+        ASSERT_FALSE(task.failed);
+        driver.join(task.handle, &out, sizeof(out));
+        for (int i = 0; i < 2; ++i) {
+            driver.schedule(&task, step, nullptr, 0, 0, sizeof(out));
+            ASSERT_FALSE(task.failed);
+            driver.join(task.handle, &out, sizeof(out));
+        }
+        EXPECT_EQ(probe.calls, slots == 1 ? 1u : 6u);
+    }
+}
+
+TEST(ExecutorRuntimeTest, LoopCleanupAllocationFailureLeavesTheBudgetAvailable) {
+    FrameProbe probe;
+    Driver driver({1, 3 * unit, 0, probe.allocator()});
+    auto step = [](const void *, void *out, void *, IoRequest *, const IoReply *) -> int32_t {
+        gloin::workers::Launch node{};
+        gloin_task_defer_alloc(&node, unit);
+        *static_cast<int *>(out) = node.code;
+        if (!node.failed)
+            gloin_task_defer_free(node.handle, unit);
+        return step_complete;
+    };
+    for (bool fail : {true, false}) {
+        int out = -1;
+        gloin::workers::Launch task{};
+        driver.schedule(&task, step, nullptr, 0, 0, sizeof(out));
+        ASSERT_FALSE(task.failed);
+        probe.fail = fail;
+        driver.join(task.handle, &out, sizeof(out));
+        EXPECT_EQ(out, fail ? GLOIN_STD_NO_MEMORY : GLOIN_STD_OK);
+    }
+}
+
 TEST(ExecutorRuntimeTest, DeferredAdmissionFailureKeepsTheSlotAndBudgetAvailable) {
     FrameProbe probe;
     Driver driver({1, 2 * unit, 0, probe.allocator()});

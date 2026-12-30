@@ -428,6 +428,27 @@ void Driver::cancel(void *handle) {
         wake_pending(*r);
 }
 
+extern "C" void gloin_task_defer_alloc(workers::Launch *out, uint64_t charge) {
+    if (!active)
+        std::abort();
+    void *record = nullptr;
+    const auto code = active->executor.allocate_cleanup(charge, record);
+    if (code != GLOIN_STD_OK) {
+        fail(*out,
+             code == GLOIN_STD_NO_MEMORY ? "cannot allocate task cleanup"
+                                         : "task cleanup exceeds executor budget",
+             code);
+        return;
+    }
+    *out = {0, record, nullptr, 0, 0, 0};
+}
+
+extern "C" void gloin_task_defer_free(void *record, uint64_t charge) {
+    if (!active)
+        std::abort();
+    active->executor.release_cleanup(record, charge);
+}
+
 extern "C" void gloin_task_cancel(const void *exec, void *handle) {
     if (!active || exec != active->reference())
         std::abort();

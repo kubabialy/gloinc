@@ -62,11 +62,16 @@ class Executor {
     int32_t drive_one(); // WOULD_BLOCK when no task is ready. Never waits.
     bool wake(Wake key);
     int32_t collect(Task task, std::span<std::byte> result);
+    // Called only by the running step. Repeated defer sites acquire aligned
+    // records in registration order and release them in reverse order.
+    int32_t allocate_cleanup(size_t charge, void *&record);
+    void release_cleanup(void *record, size_t charge);
 
   private:
     struct Slot;
     Slot *lookup(Task task);
     size_t available_slot(size_t charge) const;
+    void *allocate_block(size_t charge);
     bool prepare_frame(Slot &slot, size_t charge);
     void enqueue(size_t index);
 
@@ -79,6 +84,7 @@ class Executor {
     size_t queued = 0;
     size_t used_bytes = 0;      // Includes completed tasks until collection.
     size_t allocated_bytes = 0; // Includes reusable storage in empty slots.
+    size_t single_end = 0;      // First available byte in a single retained oversized frame.
     bool driving = false;
 };
 } // namespace gloin::tasks
