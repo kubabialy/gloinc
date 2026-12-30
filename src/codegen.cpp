@@ -1,4 +1,5 @@
 #include "codegen.h"
+#include "c_abi.h"
 #include "mlir/IR/Diagnostics.h"
 #include "packed_ir.h"
 #include "standard_runtime.h"
@@ -318,6 +319,12 @@ mlir::func::FuncOp CodeGen::declare_function(const FunctionDefinition *func_def)
             // Conversion still emits an external C declaration in LLVM.
             funcOp.setPrivate();
             funcOp->setAttr("gloin.extern_c", builder.getUnitAttr());
+            const auto &symbol = checked_data->symbols.at(checked_binding(func_def->name.get()));
+            for (auto [index, type] : llvm::enumerate(symbol.parameters))
+                if (auto attr = c_extension(type))
+                    funcOp.setArgAttr(index, *attr, builder.getUnitAttr());
+            if (auto attr = c_extension(symbol.type))
+                funcOp.setResultAttr(0, *attr, builder.getUnitAttr());
         }
         if (checked_data->deferred_functions.contains(checked_binding(func_def->name.get())))
             funcOp->setAttr("gloin.deferred", builder.getUnitAttr());

@@ -13,7 +13,7 @@ bool c_import_value(const ValueType &type) {
     const auto &info = core_type_info(type.scalar);
     if (info.is_integer && info.byte_order == ByteOrder::Native &&
         info.bits == integer_storage_bits(info.bits))
-        return type.is_pointer() || info.bits >= 32;
+        return true;
     return type == CoreType::F32 || type == CoreType::F64;
 }
 

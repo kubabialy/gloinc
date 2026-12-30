@@ -92,6 +92,49 @@ TEST_F(CliTest, CImportsLinkIndependentArchiveAndUseLocalPackage) {
     }
 }
 
+TEST_F(CliTest, CImportsMatchThePlatformCCompilerAcrossRegisterAndStackArguments) {
+    const auto file = source(R"(
+        def extern "C" probe_i8(x: u8) -> i8;
+        def extern "C" probe_u8(x: i8) -> u8;
+        def extern "C" probe_i16(x: u16) -> i16;
+        def extern "C" probe_u16(x: i16) -> u16;
+        def extern "C" probe_float(finite: i32) -> f32;
+        def extern "C" probe_mixed(i: i32, u: u32, wide: i64, bits: u64, a: f32, b: f64,
+                                    input: *const u8, c: i8, d: u8, e: i16, f: u16) -> f64;
+        def main() -> i32 {
+            if probe_i8(255) != -128 || probe_u8(-128) != 255 { return 1; }
+            if probe_i16(65535) != -32768 || probe_u16(-32768) != 65535 { return 2; }
+            def byte: u8 = 255;
+            def v: f64 = probe_mixed(-2147483648, 4294967295, -9223372036854775808,
+                18446744073709551615, probe_float(1), 42.5, &byte, -119, 254, -32000, 64000);
+            if v != 42.0 { return 3; }
+            return 42;
+        }
+    )");
+    const auto executable = directory + "/probe";
+    for (const auto *level : {"-O0", "-O2"}) {
+        expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10), 42);
+    }
+}
+
+TEST_F(CliTest, CImportsTrapOnDiscardedNonfiniteResults) {
+    const auto file = source(R"(def extern "C" probe_float(finite: i32) -> f32;
+                                def main() -> i32 { probe_float(0); return 42; })");
+    const auto executable = directory + "/probe";
+    for (const auto *level : {"-O0", "-O2"}) {
+        expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
+        std::string message;
+        bool failed = false;
+        EXPECT_LT(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10, 0,
+                                            &message, &failed),
+                  0);
+        EXPECT_FALSE(failed);
+        EXPECT_TRUE(message.contains("Trace") || message.contains("Illegal instruction"))
+            << message;
+    }
+}
+
 TEST_F(CliTest, CImportLinkErrorsPreserveInputsAndExistingOutput) {
     const auto file = c_example();
     const auto output = source("previous", "program");

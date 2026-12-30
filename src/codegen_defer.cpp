@@ -98,6 +98,12 @@ mlir::Value CodeGen::emit_checked_function_call(mlir::func::FuncOp function,
         source_arguments.push_back(as_source_value(argument, type));
     }
     auto call = builder.create<mlir::func::CallOp>(location(), function, source_arguments);
+    if (function->hasAttr("gloin.extern_c")) {
+        if (auto args = function.getArgAttrsAttr())
+            call->setAttr("arg_attrs", args);
+        if (auto results = function.getResAttrsAttr())
+            call->setAttr("res_attrs", results);
+    }
     if (!call.getNumResults())
         return {};
     auto result = call.getResult(0);

@@ -56,6 +56,39 @@ mlir::OwningOpRef<mlir::ModuleOp> parse(mlir::MLIRContext &context, llvm::String
 }
 } // namespace
 
+TEST(LoweringTest, CImportsExportMatchingNarrowAttributesOnDeclarationsAndCalls) {
+    mlir::MLIRContext context;
+    auto compiled =
+        compile_source(R"(
+        def extern "C" probe(x: i8, y: u16) -> u8;
+        def invoke() -> u8 { return probe(-1, 65535); }
+    )",
+                       "import.gloin", context, CompilationMode::Module, CompilationOutput::LLVM);
+    ASSERT_TRUE(compiled.success()) << render(*compiled.diagnostics);
+    mlir::registerBuiltinDialectTranslation(context);
+    mlir::registerLLVMDialectTranslation(context);
+    llvm::LLVMContext llvm_context;
+    auto ir = mlir::translateModuleToLLVMIR(*compiled.module, llvm_context);
+    ASSERT_TRUE(ir);
+    auto *probe = ir->getFunction("probe");
+    ASSERT_TRUE(probe && probe->isDeclaration() && probe->hasOneUse());
+    auto *call = llvm::dyn_cast<llvm::CallInst>(*probe->user_begin());
+    ASSERT_TRUE(call);
+#if defined(__linux__) && defined(__aarch64__)
+    constexpr bool extended = false;
+#else
+    constexpr bool extended = true;
+#endif
+    for (auto attrs : {probe->getAttributes(), call->getAttributes()}) {
+        EXPECT_EQ(attrs.hasParamAttr(0, llvm::Attribute::SExt), extended);
+        EXPECT_EQ(attrs.hasParamAttr(1, llvm::Attribute::ZExt), extended);
+        EXPECT_EQ(attrs.hasRetAttr(llvm::Attribute::ZExt), extended);
+        EXPECT_FALSE(attrs.hasParamAttr(0, llvm::Attribute::ZExt));
+        EXPECT_FALSE(attrs.hasParamAttr(1, llvm::Attribute::SExt));
+        EXPECT_FALSE(attrs.hasRetAttr(llvm::Attribute::SExt));
+    }
+}
+
 TEST(LoweringTest, NominalAggregateStorageRejectsForgedElementExtents) {
     mlir::MLIRContext context;
     auto compiled = compile_source(R"(

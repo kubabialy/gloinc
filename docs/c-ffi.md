@@ -54,7 +54,8 @@ names (`main`, `malloc`, `free`, `gloin_*`, `_mlir_*`) are reserved.
 
 | Gloin type | Host C type |
 | --- | --- |
-| `i32`, `u32`, `i64`, `u64` | `int32_t`, `uint32_t`, `int64_t`, `uint64_t` |
+| `i8`, `i16`, `i32`, `i64` | `int8_t`, `int16_t`, `int32_t`, `int64_t` |
+| `u8`, `u16`, `u32`, `u64` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
 | `int`, `usize` | Aliases for `i32`, `u64` on the supported 64-bit hosts |
 | `f32`, `f64` | `float`, `double`. A nonfinite return traps even when discarded. |
 | `*T`, `*const T` | Nullable `T *` or `const T *` for native 8-, 16-, 32- or 64-bit integers |
