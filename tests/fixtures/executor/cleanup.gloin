@@ -1,0 +1,139 @@
+import "@status";
+import "@std";
+import "@task";
+
+def capture() -> i32 {
+    std.print("capture;");
+
+    return 17;
+}
+
+def show(saved: i32, expected: i32) -> i32 {
+    if saved == expected { std.print("copy;"); }
+
+    return 1;
+}
+
+def answer() -> i32 {
+    std.print("return;");
+
+    return 42;
+}
+
+def deferred work(fail: bool) -> result<i32> {
+    defer std.print("outer;");
+
+    def mut x: i32 = 17;
+    defer show(x, capture());
+
+    x = 99;
+
+    if fail { return error("early exit", status.INVALID, 23); }
+    defer std.print("last;");
+
+    return answer();
+}
+
+def deferred nothing() -> void {
+    defer std.print("void;");
+}
+
+def trial(exec: &const task.Executor, fail: bool, cancel: bool) -> bool {
+    def admission: result<task.Deferred<i32>> = schedule(exec, work(fail));
+    if admission.erroneous { return false; }
+
+    def h: task.Deferred<i32> = admission.value;
+    if cancel { exec.cancel(h); }
+
+    def result_value: result<i32> = exec.drive_and_join(h);
+
+    if result_value.erroneous {
+        if cancel { return result_value.error.code == status.CANCELLED; }
+
+        return fail && result_value.error.code == status.INVALID && result_value.error.os_error == 23;
+    }
+
+    return !fail && !cancel && result_value.value == 42;
+}
+
+def implicit_return(exec: &const task.Executor) -> bool {
+    def admission: result<task.Deferred<void>> = schedule(exec, nothing());
+    if admission.erroneous { return false; }
+
+    def h: task.Deferred<void> = admission.value;
+    def outcome: result<void>  = exec.drive_and_join(h);
+
+    if outcome.erroneous { return false; }
+
+    return true;
+}
+
+def discard(bytes: [u8; 1024]) -> void {}
+
+def deferred large() -> i32 {
+    def bytes: [u8; 1024] = zeroed;
+    defer discard(bytes);
+
+    return 0;
+}
+
+// The capture alone is larger than the executor's entire byte budget.
+def over_budget(exec: &const task.Executor) -> bool {
+    def admission: result<task.Deferred<i32>> = schedule(exec, large());
+    if admission.erroneous { return admission.error.code == status.WOULD_BLOCK; }
+
+    def h: task.Deferred<i32> = admission.value;
+    def outcome: result<i32>  = exec.drive_and_join(h);
+
+    if outcome.erroneous { return false; }
+
+    return false;
+}
+
+def report(bytes: [u8; 256]) -> void {
+    if bytes[0] == 1 { std.print("one;"); }
+    if bytes[0] == 2 { std.print("two;"); }
+}
+
+def deferred exhaust() -> i32 {
+    defer std.print("outer;");
+
+    def mut bytes: [u8; 256] = zeroed;
+
+    // One dynamic record fits the budget. The second cannot be linked.
+    while bytes[0] < 2 {
+        bytes[0] = bytes[0] + 1;
+        defer report(bytes);
+    }
+
+    return 0;
+}
+
+def checked_failure(exec: &const task.Executor) -> bool {
+    def admission: result<task.Deferred<i32>> = schedule(exec, exhaust());
+    if admission.erroneous { return false; }
+
+    def h: task.Deferred<i32> = admission.value;
+    def outcome: result<i32>  = exec.drive_and_join(h);
+
+    if outcome.erroneous { return outcome.error.code == status.WOULD_BLOCK; }
+
+    return false;
+}
+
+def main() -> i32 {
+    def mut owner: task.Executor = task.Executor.closed();
+    def opened: result<void>     = owner.open(1, 512, 1);
+
+    if opened.erroneous { return 1; }
+
+    // Reuse a single frame, including cancellation before the first registration.
+    def ok: bool = over_budget(&owner) && trial(&owner, false, false) && trial(&owner, false, true)
+        && trial(&owner, true, false) && implicit_return(&owner) && checked_failure(&owner) && checked_failure(&owner);
+    def closed: result<void> = owner.close();
+
+    if closed.erroneous { return 2; }
+    if !ok { return 3; }
+
+    return 0;
+}

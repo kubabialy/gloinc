@@ -7,6 +7,35 @@ std::shared_ptr<Type> Sema::standard_record(std::string_view module, std::string
     return nullptr;
 }
 
+void Sema::check_task_defer(const DeferStatement *statement, const CallExpression *call) {
+    if (recording->method_receivers.contains(call)) {
+        log_error("defer in a deferred function cannot capture a borrowed receiver");
+        return;
+    }
+    const auto *name = dynamic_cast<const Identifier *>(call->function.get());
+    if (auto *member = dynamic_cast<const MemberAccessExpression *>(call->function.get()))
+        name = dynamic_cast<const Identifier *>(member->member.get());
+    auto target = recording->bindings.find(name);
+    if (target == recording->bindings.end() ||
+        recording->symbols.at(target->second).kind != SymbolKind::Function ||
+        recording->deferred_functions.contains(target->second) ||
+        recording->spawnable_functions.contains(target->second)) {
+        log_error("task defer requires a direct synchronous function call");
+        return;
+    }
+    for (const auto &argument : call->arguments) {
+        // A literal refers only to the module's immutable static bytes.
+        if (dynamic_cast<const StringLiteral *>(argument.get()))
+            continue;
+        const auto &type = recording->types.at(argument.get());
+        if (!worker_value(type) || type.is_error() || type.is_result()) {
+            log_error("task defer capture can carry borrowed storage");
+            return;
+        }
+    }
+    recording->task_defers.emplace(statement, target->second);
+}
+
 bool Sema::executor_ref(const std::shared_ptr<Type> &type) {
     auto *ref = dynamic_cast<PointerType *>(type.get());
     auto executor = standard_record("task", "Executor");

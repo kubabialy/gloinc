@@ -415,7 +415,7 @@ is treated as immediate initialization. Ordinary non-void results may be
 discarded; a deferred call returning `result<T>` is rejected.
 
 [codegen_defer.cpp](../src/codegen_defer.cpp) shares argument evaluation and call
-emission with ordinary calls. A function with defer has one entry-block head
+emission with ordinary calls. A synchronous function with defer has one entry-block head
 slot. Every reached site captures the receiver/arguments immediately, allocates
 a typed native-layout record with `malloc`, writes its previous-link and site
 ID, stores the captured values, then pushes it onto that invocation's log.
@@ -430,6 +430,12 @@ null trap paths. Functions without defer introduce neither a head slot nor
 allocator dependencies. This uses the exact native `malloc(i64) -> ptr` and
 `free(ptr) -> void` ABIs; source functions with those names are independently
 mangled. Both the JIT and external LLVM runner execute the emitted code.
+
+For `def deferred`, the checker records the resolved cleanup target and
+verifies each capture. The compiler emits `gloin.task_defer` with source-typed
+operands. The [task cleanup contract](concurrency.md#function-cleanup-inside-a-deferred-task)
+keeps the registration log in executor-owned storage and adds cancellation
+to the terminal paths. A suspension leaves that log intact.
 
 Value captures outlive lexical source bindings; pointer captures do not retain
 resources or extend their lifetime. Function-scope storage stays live through

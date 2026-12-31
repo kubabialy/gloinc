@@ -54,38 +54,76 @@ size_t Executor::available_slot(size_t charge) const {
     return spare;
 }
 
+void *Executor::allocate_block(size_t charge) {
+    // Both admission and loop cleanup may reclaim idle blocks, never live ones.
+    if (allocated_bytes > byte_limit - charge) {
+        for (auto &idle : slots) {
+            if (idle.state != State::empty || !idle.frame)
+                continue;
+            allocated_bytes -= idle.charge;
+            idle.frame.reset();
+            idle.charge = 0;
+            if (allocated_bytes <= byte_limit - charge)
+                break;
+        }
+    }
+    auto *block =
+        allocator.zeroed ? allocator.zeroed(allocator.context, charge) : std::calloc(1, charge);
+    if (block)
+        allocated_bytes += charge;
+    return block;
+}
+
 bool Executor::prepare_frame(Slot &slot, size_t charge) {
-    // A lone slot cannot strand bytes needed by another task. Keep its
-    // largest block, clearing just the range visible to this admission.
+    // A lone slot can also use its spare tail for loop cleanup records.
+    if (slots.size() == 1)
+        single_end = charge;
     if (slot.charge == charge || (slots.size() == 1 && slot.charge > charge)) {
         std::memset(slot.frame.get(), 0, charge);
         return true;
     }
 
-    // Drop idle storage before allocating, so even a resize respects the cap.
-    auto discard = [&](Slot &idle) {
-        allocated_bytes -= idle.charge;
-        idle.frame.reset();
-        idle.charge = 0;
-    };
-    if (slot.frame)
-        discard(slot);
-    if (allocated_bytes > byte_limit - charge) {
-        for (auto &idle : slots) {
-            if (idle.state != State::empty || !idle.frame)
-                continue;
-            discard(idle);
-            if (allocated_bytes <= byte_limit - charge)
-                break;
-        }
-    }
-    slot.frame.reset(allocator.zeroed ? allocator.zeroed(allocator.context, charge)
-                                      : std::calloc(1, charge));
+    allocated_bytes -= slot.charge;
+    slot.frame.reset();
+    slot.charge = 0;
+    slot.frame.reset(allocate_block(charge));
     if (!slot.frame)
         return false;
     slot.charge = charge;
-    allocated_bytes += charge;
     return true;
+}
+
+int32_t Executor::allocate_cleanup(size_t charge, void *&record) {
+    if (owner != std::this_thread::get_id() || !driving || !charge ||
+        charge % alignof(std::max_align_t))
+        return GLOIN_STD_INVALID;
+    if (slots.size() == 1 && charge <= slots.front().charge - single_end) {
+        record = static_cast<std::byte *>(slots.front().frame.get()) + single_end;
+        single_end += charge;
+        return GLOIN_STD_OK;
+    }
+    if (charge > byte_limit - used_bytes)
+        return GLOIN_STD_WOULD_BLOCK;
+    auto *block = allocate_block(charge);
+    if (!block)
+        return GLOIN_STD_NO_MEMORY;
+    used_bytes += charge;
+    record = block;
+    return GLOIN_STD_OK;
+}
+
+void Executor::release_cleanup(void *record, size_t charge) {
+    if (owner != std::this_thread::get_id() || !driving || !record || !charge ||
+        charge % alignof(std::max_align_t) || charge > used_bytes)
+        std::abort();
+    if (slots.size() == 1 && single_end >= charge &&
+        record == static_cast<std::byte *>(slots.front().frame.get()) + (single_end - charge)) {
+        single_end -= charge;
+        return;
+    }
+    std::free(record);
+    used_bytes -= charge;
+    allocated_bytes -= charge;
 }
 
 void Executor::enqueue(size_t index) {

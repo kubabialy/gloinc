@@ -174,6 +174,7 @@ struct SemanticData {
     std::unordered_map<const MemberAccessExpression *, size_t> field_indices;
     std::unordered_map<const StructLiteral *, std::vector<size_t>> literal_fields;
     std::unordered_set<SymbolId> deferred_functions;
+    std::unordered_map<const DeferStatement *, SymbolId> task_defers;
     std::unordered_map<const CallExpression *, SymbolId> schedules;
     std::unordered_set<const CallExpression *> collections;
     std::unordered_set<const CallExpression *> cancellations;

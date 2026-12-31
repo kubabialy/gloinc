@@ -5,6 +5,9 @@
 #include "worker_runtime.h"
 
 namespace gloin::tasks {
+extern "C" void gloin_task_defer_alloc(workers::Launch *out, uint64_t charge);
+extern "C" void gloin_task_defer_free(void *record, uint64_t charge);
+
 class Driver {
   public:
     struct Limits {
@@ -32,6 +35,8 @@ class Driver {
     void join(void *handle, void *result, size_t size);
 
   private:
+    friend void gloin_task_defer_alloc(workers::Launch *, uint64_t);
+    friend void gloin_task_defer_free(void *, uint64_t);
     struct Record;
     struct Connection {
         int fd = -1;

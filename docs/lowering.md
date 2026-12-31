@@ -33,6 +33,7 @@ compiler emits these checked Gloin operations:
 | `gloin.from_layout`, `gloin.to_layout` | Explicit boundary between a checked source value and its storage layout | Removed after checked signatures and storage results become layout types |
 | `gloin.abi_call` | Explicit checked call to a declared runtime ABI function with exact layout arguments and result | LLVM call after callee and signature verification |
 | `gloin.schedule` | Checked deferred callee, copied arguments and executor identity | Enqueue the generated step with its argument, spill and completion sizes |
+| `gloin.task_defer` | Checked synchronous callee and copied captures | Store acyclic sites in the frame and charge sites in control-flow cycles per visit. Return, error and cancellation drain one shared cleanup loop before the task completes. |
 | `gloin.suspend_read` | One bounded read of a connection key with an absolute deadline | Keep live values in the task frame, record the resume site for multi-site functions, then resume with one owned `result<net.ReadChunk>` |
 | `gloin.suspend_read_into` | A checked mutable subrange of a private byte array with an absolute deadline | Save the array in the frame. Pass the offset and length to the driver. Return `result<net.ReadOutcome>` with progress, EOF or failure. |
 | `gloin.suspend_write` | One send from a checked byte slice with an absolute deadline | Send from a private frame array or snapshot up to 256 bytes for transient sources. Retry on backpressure and return `result<net.WriteOutcome>`. |
