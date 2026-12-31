@@ -1,0 +1,23 @@
+import "#ramp";
+
+def main() -> i32 {
+    def mut bytes: [u8; 5]   = {170, 0, 0, 0, 187};
+    def filled: result<void> = ramp.fill(40, bytes[1..4]);
+
+    if filled.erroneous { return 1; }
+
+    def empty: result<void> = ramp.fill(0, bytes[0..0]);
+    if empty.erroneous { return 2; }
+
+    def rejected: result<void> = ramp.fill(255, bytes[1..4]);
+    if !rejected.erroneous { return 3; }
+    if rejected.error.code != -2 { return 4; }
+
+    def invalid: result<void> = ramp.fill(256, bytes[..]);
+    if !invalid.erroneous { return 5; }
+
+    if bytes[0] != 170 || bytes[4] != 187 { return 6; }
+    if bytes[1] != 40 || bytes[2] != 41 || bytes[3] != 42 { return 7; }
+
+    return 0;
+}

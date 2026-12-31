@@ -27,9 +27,13 @@
 #include "time_runtime_internal.h"
 #include "worker_lowering.h"
 #include "worker_runtime.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/Support/FileSystem.h"
 #include <cstdlib>
+#include <dlfcn.h>
+#include <memory>
 
 namespace {
 void standard_output(const char *bytes, uint64_t length) {
@@ -86,8 +90,11 @@ mlir::LLVM::LLVMFuncOp validate_entry(mlir::ModuleOp module, Diagnostics &diagno
                         "convention and emitted linkage");
         return {};
     }
-    // Only explicitly registered output, defer, and memory ABIs can be external.
+    // Lowering has verified marked C imports. Every other external must match
+    // a compiler runtime ABI, even when additional libraries were supplied.
     for (auto function : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
+        if (function->hasAttrOfType<mlir::UnitAttr>("gloin.extern_c"))
+            continue;
         if (function.getName() == gloin::tasks::schedule_name ||
             function.getName() == gloin::tasks::cancel_name ||
             function.getName() == gloin::tasks::collect_name) {
@@ -164,6 +171,58 @@ mlir::LLVM::LLVMFuncOp validate_entry(mlir::ModuleOp module, Diagnostics &diagno
     return diagnostics.has_errors() ? mlir::LLVM::LLVMFuncOp{} : main;
 }
 
+struct CloseLibrary {
+    void operator()(void *handle) const { dlclose(handle); }
+};
+
+struct CImports {
+    std::vector<std::unique_ptr<void, CloseLibrary>> handles;
+    std::vector<std::pair<std::string, void *>> bindings;
+
+    bool resolve(mlir::ModuleOp module, const std::vector<std::string> &paths,
+                 Diagnostics &diagnostics) {
+        handles.reserve(paths.size());
+        for (const auto &path : paths) {
+            llvm::SmallString<256> absolute(path);
+            if (path.empty() || path.contains('\0') || llvm::sys::fs::make_absolute(absolute)) {
+                execution_error(diagnostics, module.getLoc(), "Invalid JIT shared library path");
+                return false;
+            }
+            auto *handle = dlopen(absolute.c_str(), RTLD_NOW | RTLD_LOCAL);
+            if (!handle) {
+                const char *why = dlerror();
+                execution_error(diagnostics, module.getLoc(),
+                                "Cannot load JIT shared library '" + path + "': " +
+                                    (why ? why : "unknown loader error"));
+                return false;
+            }
+            handles.emplace_back(handle);
+        }
+        for (auto fn : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
+            if (!fn->hasAttr("gloin.extern_c"))
+                continue;
+            auto name = fn.getName().str();
+            void *address = nullptr;
+            for (const auto &library : handles) {
+                dlerror();
+                address = dlsym(library.get(), name.c_str());
+                if (dlerror())
+                    address = nullptr;
+                if (address)
+                    break;
+            }
+            if (!address) {
+                execution_error(diagnostics, fn.getLoc(),
+                                "Cannot resolve C import '" + name +
+                                    "' in JIT shared libraries supplied with --link");
+                return false;
+            }
+            bindings.emplace_back(std::move(name), address);
+        }
+        return true;
+    }
+};
+
 std::string add_entry_adapter(mlir::ModuleOp module, mlir::LLVM::LLVMFuncOp main) {
     // User symbols such as _mlir_main must not collide with MLIR's packed wrapper.
     // Choose both the adapter and its future wrapper name before creating either.
@@ -183,7 +242,8 @@ std::string add_entry_adapter(mlir::ModuleOp module, mlir::LLVM::LLVMFuncOp main
 } // namespace
 
 ExecutionResult JitRunner::run(mlir::ModuleOp module, const std::vector<std::string> &arguments,
-                              const GloinClockSource *clock, CompilationTimings *timings, uint32_t worker_capacity) {
+                               const GloinClockSource *clock, CompilationTimings *timings,
+                               uint32_t worker_capacity, const std::vector<std::string> &libraries) {
     auto diagnostics = std::make_shared<Diagnostics>();
     auto failure = [&]() -> ExecutionResult {
         return {std::nullopt, diagnostics, diagnostics->all().back().stage};
@@ -199,6 +259,11 @@ ExecutionResult JitRunner::run(mlir::ModuleOp module, const std::vector<std::str
         return failure();
     const auto entry = add_entry_adapter(*lowered, main);
     if (!verify_module(*lowered, *diagnostics))
+        return failure();
+
+    // Handles outlive the engine, including on early exits during setup.
+    CImports imports;
+    if (!imports.resolve(*lowered, libraries, *diagnostics))
         return failure();
 
     auto target = native_target_layout();
@@ -234,8 +299,11 @@ ExecutionResult JitRunner::run(mlir::ModuleOp module, const std::vector<std::str
     if (diagnostics->has_errors())
         return failure();
     {
-        (*engine)->registerSymbols([](llvm::orc::MangleAndInterner mangle) {
+        (*engine)->registerSymbols([&imports](llvm::orc::MangleAndInterner mangle) {
             llvm::orc::SymbolMap symbols;
+            for (const auto &[name, address] : imports.bindings)
+                symbols[mangle(name)] = llvm::orc::ExecutorSymbolDef(
+                    llvm::orc::ExecutorAddr::fromPtr(address), llvm::JITSymbolFlags::Exported);
             symbols[mangle(gloin::tasks::schedule_name)] =
                 llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&gloin_task_schedule),
                                              llvm::JITSymbolFlags::Exported);

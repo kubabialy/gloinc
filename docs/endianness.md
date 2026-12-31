@@ -133,10 +133,11 @@ internal Gloin calling convention, not a C ABI promise.
 
 The existing runtime boundary continues to use its declared native scalar,
 pointer, and padding-free descriptor signatures. Padding-bearing by-value
-foreign aggregates are rejected during representation lowering. General FFI
-and automatic foreign adapters are not introduced. Future by-value foreign
-endian aggregates require an explicit ABI adapter; pointers to encoded storage
-must likewise have an explicitly agreed representation contract.
+foreign aggregates are rejected during representation lowering.
+[C import declarations](c-ffi.md) reject aggregates and endian-qualified types,
+including pointers to them. Convert numbers to native integers explicitly
+before calling C. For encoded bytes, use a C interface that accepts a byte
+buffer with an agreed format and length.
 
 ## Validation
 

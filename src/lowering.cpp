@@ -1,5 +1,6 @@
 #include "lowering.h"
 #include "aggregate_representation.h"
+#include "c_abi.h"
 #include "compilation_timings.h"
 #include "deferred_lowering.h"
 #include "dialect/GloinDialect.h"
@@ -68,7 +69,7 @@ struct PruneGloinFunctionsPass
                 worklist.push_back(op);
         };
         for (auto function : module.getOps<mlir::func::FuncOp>()) {
-            if (!function.isExternal())
+            if (!function.isExternal() || function->hasAttr("gloin.extern_c"))
                 candidates.insert(function);
             // Keep native entry collisions visible to the existing ABI check,
             // even if the offending source function is otherwise unused.
@@ -2217,6 +2218,16 @@ bool check_legality(mlir::ModuleOp module, bool final) {
             valid = false;
         }
         auto check_type = [&](mlir::Type type) {
+            // The opaque marker is legal only as the immediate pointee of a
+            // nullable handle. Never give it a by-value lowering of its own.
+            if (!final) {
+                if (auto pointer = mlir::dyn_cast<gloin::GloinPointerType>(type);
+                    pointer && pointer.getNullable()) {
+                    if (auto opaque = mlir::dyn_cast<gloin::GloinOpaqueCType>(pointer.getPointee());
+                        opaque && !opaque.getName().empty())
+                        return mlir::WalkResult::skip();
+                }
+            }
             const auto ns = type.getDialect().getNamespace();
             const bool legal =
                 final ? mlir::LLVM::isCompatibleOuterType(type)
@@ -2234,15 +2245,16 @@ bool check_legality(mlir::ModuleOp module, bool final) {
                     << type;
                 valid = false;
             }
+            return mlir::WalkResult::advance();
         };
         for (auto type : op->getOperandTypes())
-            type.walk(check_type);
+            type.walk<mlir::WalkOrder::PreOrder>(check_type);
         for (auto type : op->getResultTypes())
-            type.walk(check_type);
+            type.walk<mlir::WalkOrder::PreOrder>(check_type);
         for (auto &region : op->getRegions())
             for (auto &block : region)
                 for (auto argument : block.getArguments())
-                    argument.getType().walk(check_type);
+                    argument.getType().walk<mlir::WalkOrder::PreOrder>(check_type);
         for (auto named : op->getAttrs()) {
             const auto name = named.getName().getValue();
             auto attr = named.getValue();
@@ -2293,6 +2305,8 @@ bool verify_module(mlir::ModuleOp module, Diagnostics &diagnostics,
         result = gloin::verifyThreadOwnership(module);
     if (mlir::succeeded(result))
         result = gloin::tasks::verify(module);
+    if (mlir::succeeded(result))
+        result = gloin::ffi::verify(module);
     if (mlir::failed(result) && !diagnostics.has_errors())
         record_error(diagnostics, DiagnosticStage::Verification, module.getLoc(),
                      "Module verification failed", source);
@@ -2349,7 +2363,8 @@ mlir::OwningOpRef<mlir::ModuleOp> lower_to_llvm(mlir::OwningOpRef<mlir::ModuleOp
     if (mlir::failed(passes.run(*module)) ||
         (preserve_padding && mlir::failed(preserve_aggregate_bytes(*module))) ||
         !check_legality(*module, true) ||
-        mlir::failed(mlir::verify(*module)) || diagnostics.has_errors()) {
+        mlir::failed(mlir::verify(*module)) || mlir::failed(gloin::ffi::verify(*module)) ||
+        diagnostics.has_errors()) {
         if (!diagnostics.has_errors())
             record_error(diagnostics, DiagnosticStage::Lowering, module->getLoc(),
                          "LLVM lowering failed", source);

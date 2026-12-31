@@ -3,7 +3,10 @@
 `GloinParser` defaults to `ParseMode::Core`. `compile_source` uses this mode and
 requires a successful complete parse before invoking Sema. A source file may
 contain functions, generic function templates, constants, imports, ordinary
-structs, and generic struct templates. Runtime globals, nested functions, executable
+structs, generic struct templates and [C import declarations](c-ffi.md).
+An opaque declaration such as `def extern "C" struct File;` permits optional
+`pub` or `priv` after `def`. It has no body or generic parameters.
+Runtime globals, nested functions, executable
 file-scope statements, and deferred syntax receive parsing diagnostics.
 Sema's checked-program path resolves core type identities and rejects unsupported
 scalar types under SPEC-010; SPEC-013 checks contextual numeric literals and

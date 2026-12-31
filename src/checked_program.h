@@ -126,6 +126,7 @@ struct CheckedStruct {
     PackedBitOrder bit_order = PackedBitOrder::None;
     std::vector<int64_t> bit_offsets;
     uint64_t byte_size = 0;
+    bool is_opaque_c = false; // Nominal identity only. The pointee has no Gloin layout.
 };
 struct ResolvedSymbol {
     SymbolId id;
@@ -182,6 +183,8 @@ struct SemanticData {
     std::unordered_map<const CallExpression *, const IndexExpression *> worker_slot_joins;
     std::unordered_map<const AssignmentExpression *, const IndexExpression *> worker_slot_stores;
     std::unordered_set<const CallExpression *> runtime_calls;
+    // C linkage shares one namespace across the entire import graph.
+    std::unordered_map<std::string, SymbolId> c_imports;
     std::unordered_map<SymbolId, std::string> linkage_names;
     TargetInfo target;
     CompilationMode mode = CompilationMode::Module;
@@ -191,6 +194,11 @@ struct SemanticData {
     std::unordered_map<const Node *, ValueType> types;
     std::unordered_map<const Identifier *, SymbolId> bindings;
     std::vector<ResolvedSymbol> symbols;
+
+    bool is_c_import(SymbolId id) const {
+        auto found = c_imports.find(symbols.at(id).name);
+        return found != c_imports.end() && found->second == id;
+    }
 };
 
 class Sema;

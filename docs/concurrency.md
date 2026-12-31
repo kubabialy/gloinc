@@ -50,8 +50,8 @@ Report the offending chain, for example `work → sample → global counter`.
 
 Each program invocation has a finite worker-slot limit, exposed to the caller
 by `threads.worker_capacity()`. The native/JIT default is four. An
-embedding may pass a smaller limit, including zero, as the final
-`JitRunner::run` argument. `threads.worker_capacity() -> u32` reports that
+embedding may pass a smaller limit, including zero, as the `worker_capacity`
+argument to `JitRunner::run`. `threads.worker_capacity() -> u32` reports that
 invocation limit, including slots currently in use. Independent
 JIT invocations have separate budgets. A completed worker keeps its slot until
 collection. A full invocation fails launch with `status.WOULD_BLOCK`. Record

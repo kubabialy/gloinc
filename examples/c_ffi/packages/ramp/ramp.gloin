@@ -1,0 +1,22 @@
+def extern "C" struct Ramp;
+
+def extern "C" ramp_open(first: u32) -> *Ramp;
+
+def extern "C" ramp_write(handle: *Ramp, out: *u8, count: usize) -> i32;
+
+def extern "C" ramp_close(handle: *Ramp) -> void;
+
+// The C library borrows the destination only for the duration of ramp_write.
+def pub fill(first: u32, destination: [u8]) -> result<void> {
+    def handle: *Ramp = ramp_open(first);
+    if handle == null { return error("cannot open ramp"); }
+    defer ramp_close(handle);
+
+    def mut start: *u8 = null;
+    if destination.len != 0 { start = &destination[0]; }
+
+    def status: i32 = ramp_write(handle, start, destination.len);
+    if status != 0 { return error("cannot fill byte range", status, 0); }
+
+    return;
+}

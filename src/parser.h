@@ -69,8 +69,8 @@ class GloinParser {
     std::unique_ptr<Statement> parse_statement_impl();
     std::unique_ptr<Identifier> parse_type_impl();
     std::unique_ptr<VariableDeclaration> parse_variable_declaration_impl();
-    std::unique_ptr<FunctionDefinition> parse_function_definition_impl(bool is_spawnable,
-                                                                       bool is_deferred);
+    std::unique_ptr<FunctionDefinition>
+    parse_function_definition_impl(bool is_spawnable, bool is_deferred, bool is_extern_c = false);
     std::unique_ptr<ReturnStatement> parse_return_statement_impl();
     std::unique_ptr<BlockStatement> parse_block_statement_impl();
     std::unique_ptr<IfStatement> parse_if_statement_impl();

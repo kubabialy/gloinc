@@ -39,6 +39,10 @@ void Sema::validate_spawnable_functions() {
                 DiagnosticScope where(current_span, node->span);
                 log_error("spawnable " + path + ": " + why);
             };
+            if (recording->is_c_import(id)) {
+                reject(function, "C imports cannot run on a worker");
+                return;
+            }
             if (!worker_value(symbol.type)) {
                 reject(function->return_type.get(), "return type can carry borrowed storage");
                 return;

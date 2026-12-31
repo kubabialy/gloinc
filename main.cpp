@@ -1,23 +1,25 @@
-#include "compiler.h"
 #include "compilation_timings.h"
+#include "compiler.h"
 #include "jit_runner.h"
 #include "native_output.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/ADT/ScopeExit.h"
 #include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 enum class Mode { Run, Check, EmitIR, EmitLLVM, EmitObject, EmitExecutable };
 constexpr std::string_view usage =
     "Usage: gloinc [--jit | --run | --check | --emit-ir | --emit-llvm | --emit-object | "
     "--emit-exe] "
-    "[-O0 | -O2] [-o PATH] [--stdlib-dir DIR] [--time-compilation] [--] FILE [-- ARG...]\n"
+    "[-O0 | -O2] [-o PATH] [--link PATH]... [--stdlib-dir DIR] [--time-compilation] [--] FILE [-- "
+    "ARG...]\n"
     "       gloinc --help\n"
     "       gloinc --version\n";
 
@@ -54,8 +56,11 @@ int main(int argc, char *argv[]) {
                    "  --emit-exe     Link a standalone native executable (default).\n"
                    "  -O0, -O2      Native optimization level (default: -O0).\n"
                    "  -o PATH        Set native output path (default: a.out for executables).\n"
+                   "  --link PATH    Link an object or library by path (JIT: shared libraries "
+                   "only). Repeat in order.\n"
                    "  --stdlib-dir DIR  Load standard module files from DIR.\n"
-                   "  --time-compilation  Report compiler stage timings and IR counts as JSON on stderr.\n"
+                   "  --time-compilation  Report compiler stage timings and IR counts as JSON on "
+                   "stderr.\n"
                    "  --           Before FILE: end compiler options; after FILE: forward program "
                    "arguments.\n"
                    "  -h, --help   Show this help.\n"
@@ -78,6 +83,7 @@ int main(int argc, char *argv[]) {
     bool options = true;
     bool forwarded = false;
     std::vector<std::string> program_arguments;
+    std::vector<std::string> link_inputs;
     std::optional<std::string> filename;
     std::optional<std::string> library_directory;
     std::optional<std::string> output_path;
@@ -108,6 +114,13 @@ int main(int argc, char *argv[]) {
                     return usage_error(
                         "--stdlib-dir requires one directory and may appear only once");
                 library_directory = argv[++i];
+                continue;
+            }
+            if (argument == "--link") {
+                if (i + 1 == argc || std::string_view(argv[i + 1]).empty() ||
+                    std::string_view(argv[i + 1]).starts_with('-'))
+                    return usage_error("--link requires a file path");
+                link_inputs.emplace_back(argv[++i]);
                 continue;
             }
             if (argument == "-o") {
@@ -158,6 +171,8 @@ int main(int argc, char *argv[]) {
         return usage_error("-o PATH is required for object output");
     if (!native && output_path)
         return usage_error("-o PATH is only valid for native output modes");
+    if (!link_inputs.empty() && mode != Mode::EmitExecutable && mode != Mode::Run)
+        return usage_error("--link requires executable output or JIT mode");
     if (mode == Mode::EmitExecutable && !output_path)
         output_path = "a.out";
     if (native &&
@@ -243,7 +258,7 @@ int main(int argc, char *argv[]) {
             llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void *>(&main));
         if (!emit_native(*compiled.module, *output_path,
                          mode == Mode::EmitObject ? NativeOutput::Object : NativeOutput::Executable,
-                         optimization, executable, *compiled.diagnostics, timings)) {
+                         optimization, executable, *compiled.diagnostics, timings, link_inputs)) {
             compiled.diagnostics->render(std::cerr);
             return 1;
         }
@@ -251,7 +266,8 @@ int main(int argc, char *argv[]) {
             timings->finish(true);
         return 0;
     }
-    auto executed = JitRunner::run(*compiled.module, program_arguments, nullptr, timings);
+    auto executed = JitRunner::run(*compiled.module, program_arguments, nullptr, timings,
+                                   gloin::workers::default_capacity, link_inputs);
     if (!executed.success()) {
         executed.diagnostics->render(std::cerr);
         return 1;

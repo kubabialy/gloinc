@@ -98,6 +98,22 @@ explicit `gloin.arena_typed_pointer` operation because its raw `*u8` storage
 becomes a pointer to the element being initialized; an ordinary layout bridge
 cannot express that change. The initializer is stored after this operation.
 
+[C imports](c-ffi.md) use bodyless `func.func` declarations marked
+`gloin.extern_c` and typed `func.call` operations. Calls may change memory.
+On Apple Silicon and Linux x86-64, 8- and 16-bit integers carry
+`llvm.signext` or `llvm.zeroext` on both declarations and call sites. Linux
+ARM64 leaves the upper bits unspecified. Imported floating-point results
+pass through `gloin.require_finite` immediately after the call. Verification
+checks the import marker, allowed types, symbol names, direct uses and matching
+extension attributes before and after lowering. LLVM declarations must have
+external linkage, C calling convention and a fixed argument list. Executable
+reachability removes imports used only by unreachable functions.
+
+For [opaque handles](c-ffi.md#opaque-handles), the pointee is a nominal
+`!gloin.opaque_c` inside a nullable `!gloin.ptr`. No struct definition or
+pointee layout is emitted. Source calls check the identity and access
+qualifier before lowering the handle to a single `!llvm.ptr`.
+
 Endian-qualified scalars remain numeric SSA values; scalar memory and aggregate
 field boundaries encode or decode their declared order. Aggregate values carry
 their existing representation. Before LLVM export, internal aggregate layouts

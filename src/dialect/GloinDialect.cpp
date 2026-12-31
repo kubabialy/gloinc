@@ -45,6 +45,8 @@ bool is_payloadless_enum_storage(mlir::Type type) {
 gloin::StructDefinitionOp struct_definition(mlir::Operation *operation, mlir::Type source);
 
 bool matches_storage(mlir::Operation *owner, mlir::Type source, mlir::Type storage) {
+    if (mlir::isa<gloin::GloinOpaqueCType>(source))
+        return false;
     if (auto slice = mlir::dyn_cast<gloin::GloinPackedSliceType>(source))
         return packed_element_width(slice.getElement(), owner) &&
                storage == packed_slice_layout(source.getContext());
@@ -684,6 +686,8 @@ mlir::LogicalResult PointerOffsetOp::verify() {
 
 mlir::LogicalResult RequireNonNullOp::verify() {
   auto source = mlir::dyn_cast<gloin::GloinPointerType>(getSourceType());
+  if (source && mlir::isa<gloin::GloinOpaqueCType>(source.getPointee()))
+    return emitOpError("cannot dereference an opaque C handle");
   bool layout = mlir::isa<mlir::LLVM::LLVMPointerType>(getPointer().getType()) &&
                 getCheckedPointer().getType() == getPointer().getType();
   bool typed = source && getPointer().getType() == getSourceType() &&

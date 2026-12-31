@@ -1,10 +1,25 @@
 #include "sema.h"
 #include "ast_clone.h"
+#include "c_abi.h"
 #include "operators.h"
 #include <charconv>
 #include <iostream>
 
 namespace {
+bool c_import_value(const ValueType &type, const SemanticData &data) {
+    // A foreign pointer can be null. Never implicitly promise a reference,
+    // adopt an aggregate layout, or expose a Gloin descriptor to C.
+    if (type.is_pointer() && (type.pointers.size() != 1 || !type.pointers.front().nullable))
+        return false;
+    if (type.structure)
+        return type.is_pointer() && data.structures.at(*type.structure).is_opaque_c;
+    const auto &info = core_type_info(type.scalar);
+    if (info.is_integer && info.byte_order == ByteOrder::Native &&
+        info.bits == integer_storage_bits(info.bits))
+        return true;
+    return type == CoreType::F32 || type == CoreType::F64;
+}
+
 bool zeroable_array_element(const std::shared_ptr<Type> &type) {
     if (const auto *array = dynamic_cast<const ArrayType *>(type.get()))
         return array->length == 0 || zeroable_array_element(array->element);
@@ -152,7 +167,8 @@ std::optional<size_t> Sema::fixed_array_length(std::string_view digits) {
     return length;
 }
 
-std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
+std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name,
+                                                     bool nullable_pointee) {
     if (recording) {
         if (name == "error")
             return std::make_shared<ErrorType>();
@@ -165,7 +181,7 @@ std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
             bool read_only = inner.starts_with("const ");
             if (read_only)
                 inner = inner.substr(6);
-            auto pointee = resolve_type_from_string(inner);
+            auto pointee = resolve_type_from_string(inner, name[0] == '*');
             if (!pointee || dynamic_cast<VoidType *>(pointee.get()) ||
                 dynamic_cast<ConstSizeType *>(pointee.get()) ||
                 dynamic_cast<ResultType *>(pointee.get()))
@@ -348,6 +364,16 @@ std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
         auto core = resolve_core_type(name, recording->target);
         if (core)
             return get_builtin_type(std::string(core_type_info(*core).name));
+        // Only the immediate target of * or *const may lack a layout. Recursive
+        // resolution of fields, arrays, results and type arguments resets this permission.
+        auto checked_name = [&](std::shared_ptr<Type> type) -> std::shared_ptr<Type> {
+            if (!nullable_pointee && dynamic_cast<OpaqueCType *>(type.get())) {
+                log_error("Opaque C struct '" + name +
+                          "' requires a nullable pointer (*T or *const T)");
+                return nullptr;
+            }
+            return type;
+        };
         const auto dot = name.find('.');
         if (dot != std::string::npos) {
             auto found = imports.find(name.substr(0, dot));
@@ -355,12 +381,12 @@ std::shared_ptr<Type> Sema::resolve_type_from_string(const std::string &name) {
                 auto type = module_scopes.at(found->second)->resolve_type(name.substr(dot + 1));
                 auto structure = std::dynamic_pointer_cast<StructType>(type);
                 if (structure && structure->is_public)
-                    return structure;
+                    return checked_name(structure);
             }
             return nullptr;
         }
         if (auto type = current_scope->resolve_type(name))
-            return type;
+            return checked_name(type);
         if (auto *definition = current_scope->resolve_generic_struct(name)) {
             log_error("Generic struct '" + name + "' requires " +
                       std::to_string(definition->generic_params.size()) + " type arguments");
@@ -536,8 +562,13 @@ bool Sema::check_program(const std::vector<std::unique_ptr<Statement>> &program)
 std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *func_def) {
     DiagnosticScope location(current_span, func_def->span);
     // Resolve return type
-    if (!func_def->name || !func_def->return_type || !func_def->body) {
+    if (!func_def->name || !func_def->return_type || (!func_def->body && !func_def->is_extern_c)) {
         log_error("Incomplete function declaration");
+        return nullptr;
+    }
+    if (func_def->is_extern_c &&
+        (!recording || func_def->body || func_def->is_spawnable || func_def->is_deferred)) {
+        log_error("A C import requires a checked, bodyless function declaration");
         return nullptr;
     }
     if (recording && !func_def->generic_params.empty()) {
@@ -583,9 +614,34 @@ std::shared_ptr<FunctionType> Sema::collect_function(const FunctionDefinition *f
     sym.type = func_type;
     if (!define_symbol(func_def->name.get(), sym, SymbolKind::Function))
         return nullptr;
+    if (func_def->is_extern_c) {
+        const auto id = recording->bindings.at(func_def->name.get());
+        const auto &signature = recording->symbols.at(id);
+        if (gloin::ffi::reserved(sym.name)) {
+            log_error("Reserved C symbol '" + sym.name + "'");
+            return nullptr;
+        }
+        if (!recording->c_imports.emplace(sym.name, id).second) {
+            log_error("Duplicate C import '" + sym.name + "' across modules");
+            return nullptr;
+        }
+        auto check_type = [&](const Identifier *annotation, const ValueType &type) {
+            if (!c_import_value(type, *recording)) {
+                DiagnosticScope where(current_span, annotation->span);
+                log_error("Unsupported C ABI type '" + annotation->value + "' in '" + sym.name +
+                          "'");
+            }
+        };
+        if (signature.type != CoreType::Void)
+            check_type(func_def->return_type.get(), signature.type);
+        for (size_t i = 0; i < signature.parameters.size(); ++i)
+            check_type(func_def->parameters[i].type.get(), signature.parameters[i]);
+        return func_type;
+    }
     // Keep source functions independent of the defer bookkeeping's native ABI.
     if (recording && !current_module &&
-        (sym.name == "malloc" || sym.name == "free" || sym.name == "gloin_task_schedule" ||
+        (recording->c_imports.contains(sym.name) || sym.name == "malloc" || sym.name == "free" ||
+         sym.name == "gloin_task_schedule" ||
          sym.name == "gloin_task_cancel" || sym.name == "gloin_task_join" ||
          sym.name == "gloin_worker_launch" || sym.name == "gloin_worker_join" ||
          arena_operation(sym.name, arena_runtime_names) ||
@@ -860,7 +916,8 @@ void Sema::check_statement(const Statement *stmt) {
                 check_statement(s.get());
             }
         }
-        if (recording && !current_return_type->equals(*get_builtin_type("void")) && falls_through)
+        if (recording && !func_def->is_extern_c &&
+            !current_return_type->equals(*get_builtin_type("void")) && falls_through)
             log_error("Non-void function '" + func_def->name->value +
                       "' can reach the end without returning a value");
         leave_scope();
@@ -1167,7 +1224,8 @@ std::shared_ptr<Type> Sema::check_expression_impl(const Expression *expr) {
         auto slice = std::dynamic_pointer_cast<SliceType>(base);
         auto pointer = std::dynamic_pointer_cast<PointerType>(base);
         const bool vector_internal = current_module && current_module->standard_name == "vector";
-        if (!array && !slice && !(pointer && vector_internal)) {
+        if (!array && !slice &&
+            !(pointer && vector_internal && !dynamic_cast<OpaqueCType *>(pointer->pointee.get()))) {
             if (base)
                 log_error("Slicing requires a fixed array or slice");
             return nullptr;

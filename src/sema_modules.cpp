@@ -67,7 +67,7 @@ void Sema::collect_declarations(const std::vector<std::unique_ptr<Statement>> &p
             log_error("Duplicate or reserved generic function name '" + name + "'");
             continue;
         }
-        if (function->is_deferred || function->is_spawnable) {
+        if (function->is_deferred || function->is_spawnable || function->is_extern_c) {
             log_error("Unsupported generic function declaration");
             continue;
         }
@@ -94,7 +94,7 @@ void Sema::collect_declarations(const std::vector<std::unique_ptr<Statement>> &p
                 continue;
             if (auto type = collect_function(function)) {
                 collected_functions.emplace(function, std::move(type));
-                if (current_module)
+                if (current_module && !function->is_extern_c)
                     recording->linkage_names[recording->bindings.at(function->name.get())] =
                         current_module->linkage_prefix + "." + function->name->value;
             }

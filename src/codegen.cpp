@@ -1,4 +1,5 @@
 #include "codegen.h"
+#include "c_abi.h"
 #include "mlir/IR/Diagnostics.h"
 #include "packed_ir.h"
 #include "standard_runtime.h"
@@ -176,7 +177,8 @@ mlir::ModuleOp CodeGen::generate_impl(const std::vector<std::unique_ptr<Statemen
         builder.setInsertionPointToEnd(theModule.getBody());
         if (checked_data) {
             for (size_t id = 0; id < checked_data->structures.size(); ++id) {
-                if (checked_data->enum_types.contains(id))
+                if (checked_data->enum_types.contains(id) ||
+                    checked_data->structures[id].is_opaque_c)
                     continue;
                 const auto &structure = checked_data->structures[id];
                 llvm::SmallVector<mlir::Attribute> fields;
@@ -274,6 +276,8 @@ mlir::Location CodeGen::location() {
 
 mlir::func::FuncOp CodeGen::declare_function(const FunctionDefinition *func_def) {
     DiagnosticScope source(current_span, func_def->span);
+    if (func_def->is_extern_c && !checked_data)
+        fail("C imports require checked signatures");
     std::vector<mlir::Type> argTypes;
     std::vector<mlir::Attribute> layoutInputs;
     for (const auto &param : func_def->parameters) {
@@ -311,6 +315,18 @@ mlir::func::FuncOp CodeGen::declare_function(const FunctionDefinition *func_def)
     }
     auto funcOp = builder.create<mlir::func::FuncOp>(location(), emitted_name, funcType);
     if (checked_data) {
+        if (checked_data->is_c_import(checked_binding(func_def->name.get()))) {
+            // MLIR declarations have private symbol visibility inside the module.
+            // Conversion still emits an external C declaration in LLVM.
+            funcOp.setPrivate();
+            funcOp->setAttr("gloin.extern_c", builder.getUnitAttr());
+            const auto &symbol = checked_data->symbols.at(checked_binding(func_def->name.get()));
+            for (auto [index, type] : llvm::enumerate(symbol.parameters))
+                if (auto attr = gloin::ffi::extension(type))
+                    funcOp.setArgAttr(index, *attr, builder.getUnitAttr());
+            if (auto attr = gloin::ffi::extension(symbol.type))
+                funcOp.setResultAttr(0, *attr, builder.getUnitAttr());
+        }
         if (checked_data->deferred_functions.contains(checked_binding(func_def->name.get())))
             funcOp->setAttr("gloin.deferred", builder.getUnitAttr());
         if (checked_data->spawnable_functions.contains(checked_binding(func_def->name.get())))
@@ -391,6 +407,11 @@ void CodeGen::gen_statement(const Statement *stmt) {
         leave_scope();
 
     } else if (auto *struct_def = dynamic_cast<const StructDefinition *>(stmt)) {
+        if (struct_def->is_opaque_c) {
+            if (!checked_data)
+                fail("Opaque C declarations require checked types");
+            return;
+        }
         if (checked_data) {
             if (!struct_def->generic_params.empty())
                 return;
@@ -1961,6 +1982,8 @@ mlir::Type CodeGen::lower_type(ValueType value_type) {
         if (auto found = checked_struct_types.find(id); found != checked_struct_types.end())
             return found->second;
         const auto &structure = checked_data->structures.at(id);
+        if (structure.is_opaque_c)
+            fail("Opaque C structs have no storage layout");
         if (structure.bit_order != PackedBitOrder::None) {
             auto bytes = mlir::LLVM::LLVMArrayType::get(builder.getI8Type(), structure.byte_size);
             auto type = mlir::LLVM::LLVMStructType::getLiteral(&context, {bytes}, false);
@@ -2031,6 +2054,8 @@ mlir::Type CodeGen::source_type(ValueType value_type) {
     if (value_type.structure) {
         const auto id = *value_type.structure;
         const auto name = nominal_ir_name(*checked_data, id);
+        if (checked_data->structures.at(id).is_opaque_c)
+            return gloin::GloinOpaqueCType::get(&context, name);
         if (checked_data->enum_types.contains(id))
             return gloin::GloinEnumType::get(&context, name);
         return gloin::GloinStructType::get(&context, name);

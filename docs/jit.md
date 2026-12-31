@@ -38,14 +38,14 @@ Before invoking code, the JIT requires a defined, non-variadic `main` with no
 parameters and a signless i32 result. It must use C calling convention and
 external, internal, or private emitted linkage. Source `priv` does not prevent
 execution. Helper functions also require C calling convention and emitted
-external/internal/private linkage. External function/global declarations are
-rejected before engine creation except for the exact runtime ABIs:
-`gloin.runtime.output(ptr, i64) -> void`, `malloc(i64) -> ptr`, `free(ptr) -> void`,
-and the four [arena runtime operations](arenas.md#library-and-compiler-boundary),
-all with external linkage, C calling convention, and no variadic arguments.
+external/internal/private linkage. External globals are rejected before engine
+creation. External functions require either a verified [C import](#c-imports)
+or an exact compiler runtime ABI. These include the output, allocation,
+arena, standard-library, worker and executor operations. Each requires
+external linkage, C calling convention and a fixed argument list.
 The JIT registers output and native allocation callbacks explicitly. Allocation
-supports SPEC-027's pending-call records and SPEC-028's explicit arena API. This
-does not introduce general FFI. Source functions named `malloc`/`free` or with
+supports SPEC-027's pending-call records and SPEC-028's explicit arena API.
+Source functions named `malloc`/`free` or with
 arena runtime symbol names receive separate internal linkage
 names, preserving ordinary source lookup without a runtime symbol collision.
 
@@ -73,6 +73,23 @@ must keep its context alive throughout each synchronous invocation. These tests
 establish repeatability on the tested Apple Silicon macOS/LLVM 21.1.6 and Ubuntu
 24.04 ARM64/LLVM 21.1.8 configurations. They do not claim cross-target or
 native-file reproducibility.
+
+## C imports
+
+The final argument of `JitRunner::run` is an optional vector of shared
+library paths. The CLI supplies the repeated `--link` inputs. Use only
+trusted libraries because their constructors and code run in the compiler
+process. Each invocation opens its libraries with `RTLD_NOW | RTLD_LOCAL`.
+For every remaining `gloin.extern_c` declaration it resolves the original
+symbol name with `dlsym` on those handles in order, including their normal
+dependency scope. There is no fallback search of the whole process.
+
+All bindings must resolve before engine creation. Unmarked external functions
+still undergo runtime ABI validation. On successful setup the engine receives
+only the selected addresses alongside its normal runtime symbols. The
+invocation releases its library handles after the engine, including on early
+failure. Other loader references may keep a library and its global state
+alive. See the [declaration and ownership rules](c-ffi.md).
 
 ## Runtime failure
 

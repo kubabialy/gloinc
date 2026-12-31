@@ -477,6 +477,7 @@ struct Parameter {
 struct FunctionDefinition : public Statement {
     bool is_public = false;
     bool is_static = false;
+    bool is_extern_c = false;
     std::unique_ptr<Identifier> name;
     std::vector<Parameter> parameters;
     std::unique_ptr<Identifier> return_type;
@@ -496,12 +497,17 @@ struct FunctionDefinition : public Statement {
     std::string to_string() const override {
         std::stringstream ss;
         ss << "def " << (is_public ? "pub " : "") << (is_static ? "static " : "")
+           << (is_extern_c ? "extern \"C\" " : "")
            << (is_spawnable ? "spawnable " : "") << (is_deferred ? "deferred " : "") << name->to_string() << "(";
         for (size_t i = 0; i < parameters.size(); ++i) {
             ss << parameters[i].name->to_string() << ": " << parameters[i].type->to_string();
             if (i < parameters.size() - 1) ss << ", ";
         }
-        ss << ") -> " << return_type->to_string() << " " << body->to_string();
+        ss << ") -> " << return_type->to_string();
+        if (is_extern_c)
+            ss << ";";
+        else
+            ss << " " << body->to_string();
         return ss.str();
     }
 };
@@ -521,6 +527,7 @@ enum class PackedBitOrder { None, MsbFirst, LsbFirst };
 
 struct StructDefinition : public Statement {
     bool is_public = false;
+    bool is_opaque_c = false;
     std::unique_ptr<Identifier> name;
     std::vector<StructField> fields;
     std::vector<std::unique_ptr<FunctionDefinition>> methods;
@@ -538,7 +545,10 @@ struct StructDefinition : public Statement {
         
     std::string to_string() const override {
         std::stringstream ss;
-        ss << "def " << (is_public ? "pub " : "") << (is_packed ? "packed " : "") << "struct";
+        ss << "def " << (is_public ? "pub " : "");
+        if (is_opaque_c)
+            return ss.str() + "extern \"C\" struct " + name->to_string() + ";";
+        ss << (is_packed ? "packed " : "") << "struct";
         if (bit_order != PackedBitOrder::None) {
             ss << (bit_order == PackedBitOrder::MsbFirst ? "(msb_first)" : "(lsb_first)");
         } else if (backing_type) {

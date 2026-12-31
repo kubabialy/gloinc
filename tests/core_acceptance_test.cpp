@@ -54,6 +54,10 @@ class CoreAcceptanceTest : public gloin_test::CliFixture {
 
 TEST_F(CoreAcceptanceTest, RunMinimal) { runs("run/minimal.gloin", "42"); }
 
+TEST_F(CoreAcceptanceTest, RejectCImportAggregate) {
+    rejects("reject/c_import_aggregate.gloin", "Unsupported C ABI type 'Pair'");
+}
+
 TEST_F(CoreAcceptanceTest, PackedIntegerArrayValuesPreserveExactBytesAcrossCallsAndAllocation) {
     const auto file = fixture("run/packed_array_values.gloin");
     expect_run(invoke({file}), 42);

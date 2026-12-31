@@ -55,8 +55,9 @@ function exit, including an early return, but runtime traps do not run defers.
 
 The runtime exports `gloin_memory_alloc` and `gloin_memory_free` with checked
 C ABIs for the JIT and native executables. Source code reaches them through
-the declarations in [memory.gloin](../stdlib/memory.gloin); this does not add
-general FFI. Alignment padding and typed placement remain distinct
+the declarations in [memory.gloin](../stdlib/memory.gloin). The runtime names
+are reserved. For [C imports](c-ffi.md), pair each allocation with the
+library's matching release function. Alignment padding and typed placement remain distinct
 `gloin.raw_padding` and `gloin.raw_place` operations in checked GloinIR.
 Lowering checks size and alignment, conditionally stores the initializer, and
 converts the operations to LLVM. The native ABI is declared in

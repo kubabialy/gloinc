@@ -1,10 +1,11 @@
 #include "codegen.h"
-#include "llvm/Config/llvm-config.h"
-#include "llvm/Support/JSON.h"
-#include "llvm/Object/ObjectFile.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "support/cli_fixture.h"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/Object/ObjectFile.h"
+#include "llvm/Support/JSON.h"
+#include <filesystem>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Object/MachO.h"
@@ -19,6 +20,14 @@
 namespace {
 class CliTest : public gloin_test::CliFixture {
   protected:
+    std::string c_example() {
+        namespace fs = std::filesystem;
+        auto examples = fs::path(gloin_test::core_example).parent_path();
+        if (const char *binary = std::getenv("GLOIN_TEST_CLI"))
+            examples = fs::path(binary).parent_path() / "../share/gloinc/examples";
+        return (examples / "c_ffi/main.gloin").string();
+    }
+
     llvm::json::Object timings(const gloin_test::ProcessResult &result) {
         const std::string prefix = "gloinc-timings: ";
         const auto position = result.err.find(prefix);
@@ -71,6 +80,128 @@ class CliTest : public gloin_test::CliFixture {
     }
 };
 } // namespace
+
+TEST_F(CliTest, CImportsLinkIndependentArchiveAndUseLocalPackage) {
+    const auto file = c_example();
+    expect_success(invoke({"--check", file}), "");
+    expect_run(invoke_raw({"--jit", "--link", GLOIN_TEST_RAMP_SHARED, file}), 0);
+    for (const auto *level : {"-O0", "-O2"}) {
+        const auto output = directory + "/ramp program";
+        auto built = invoke_raw({level, "--link", GLOIN_TEST_RAMP, "-o", output, file});
+        ASSERT_EQ(built.status, 0) << built.err;
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(output, {output}, std::nullopt, {}, 10), 0);
+    }
+}
+
+TEST_F(CliTest, CImportsMatchThePlatformCCompilerAcrossRegisterAndStackArguments) {
+    const auto file = source(R"(
+        def extern "C" probe_i8(x: u8) -> i8;
+        def extern "C" probe_u8(x: i8) -> u8;
+        def extern "C" probe_i16(x: u16) -> i16;
+        def extern "C" probe_u16(x: i16) -> u16;
+        def extern "C" probe_float(finite: i32) -> f32;
+        def extern "C" probe_mixed(i: i32, u: u32, wide: i64, bits: u64, a: f32, b: f64,
+                                    input: *const u8, c: i8, d: u8, e: i16, f: u16) -> f64;
+        def main() -> i32 {
+            if probe_i8(255) != -128 || probe_u8(-128) != 255 { return 1; }
+            if probe_i16(65535) != -32768 || probe_u16(-32768) != 65535 { return 2; }
+            def byte: u8 = 255;
+            def v: f64 = probe_mixed(-2147483648, 4294967295, -9223372036854775808,
+                18446744073709551615, probe_float(1), 42.5, &byte, -119, 254, -32000, 64000);
+            if v != 42.0 { return 3; }
+            return 42;
+        }
+    )");
+    expect_run(
+        invoke_raw({"--jit", "--link", GLOIN_TEST_RAMP_SHARED, "--link", GLOIN_TEST_C_ABI, file}),
+        42);
+    const auto executable = directory + "/probe";
+    for (const auto *level : {"-O0", "-O2"}) {
+        expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10), 42);
+    }
+}
+
+TEST_F(CliTest, CImportsRoundTripBorrowedOpaqueHandlesThroughGenericStorage) {
+    const auto file = source(R"(
+        import "@memory";
+        def extern "C" struct Probe;
+        def extern "C" probe_borrow(available: i32) -> *const Probe;
+        def extern "C" probe_read(handle: *const Probe) -> i32;
+        def struct Box<T> { def value: T, }
+        def main() -> i32 {
+            if memory.size_of<*const Probe>() != memory.size_of<*u8>() { return 1; }
+            if memory.align_of<*const Probe>() != memory.align_of<*u8>() { return 2; }
+            def handles: [*const Probe; 2] = {probe_borrow(0), probe_borrow(1)};
+            if handles[0] != null || handles[1] == null { return 3; }
+            def box: Box<*const Probe> = Box<*const Probe> { value: handles[1] };
+            if box.value != probe_borrow(1) { return 4; }
+            return probe_read(box.value);
+        }
+    )");
+    expect_run(invoke_raw({"--jit", "--link", GLOIN_TEST_C_ABI, file}), 42);
+    const auto executable = directory + "/borrowed";
+    for (const auto *level : {"-O0", "-O2"}) {
+        expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10), 42);
+    }
+}
+
+TEST_F(CliTest, CImportsTrapOnDiscardedNonfiniteResults) {
+    const auto file = source(R"(def extern "C" probe_float(finite: i32) -> f32;
+                                def main() -> i32 { probe_float(0); return 42; })");
+    const auto trapped = invoke_raw({"--jit", "--link", GLOIN_TEST_C_ABI, file});
+    EXPECT_LT(trapped.status, 0) << trapped.err;
+    EXPECT_TRUE(trapped.message.contains("Trace") ||
+                trapped.message.contains("Illegal instruction"))
+        << trapped.message;
+    const auto executable = directory + "/probe";
+    for (const auto *level : {"-O0", "-O2"}) {
+        expect_success(invoke_raw({level, "--link", GLOIN_TEST_C_ABI, "-o", executable, file}), "");
+        std::string message;
+        bool failed = false;
+        EXPECT_LT(llvm::sys::ExecuteAndWait(executable, {executable}, std::nullopt, {}, 10, 0,
+                                            &message, &failed),
+                  0);
+        EXPECT_FALSE(failed);
+        EXPECT_TRUE(message.contains("Trace") || message.contains("Illegal instruction"))
+            << message;
+    }
+}
+
+TEST_F(CliTest, CImportsRequireExplicitJitLibrariesAndReportMissingSymbolsBeforeMain) {
+    const auto file = source(R"(import "@std";
+        def extern "C" abs(v: i32) -> i32;
+        def main() -> i32 { std.println("entered main"); return abs(-42); })");
+    // abs exists in the process. A source declaration alone must not grant access.
+    expect_error(invoke_raw({"--jit", file}), 1, "Cannot resolve C import 'abs'");
+    expect_error(invoke_raw({"--jit", "--link", directory + "/missing", file}), 1,
+                 "Cannot load JIT shared library");
+    expect_error(invoke_raw({"--jit", "--link", GLOIN_TEST_RAMP, file}), 1,
+                 "Cannot load JIT shared library");
+    const auto missing = invoke_raw({"--run", "--link", GLOIN_TEST_C_ABI, c_example()});
+    expect_error(missing, 1, "Cannot resolve C import 'ramp_open'");
+    EXPECT_NE(missing.err.find("ramp.gloin:3:1:"), std::string::npos) << missing.err;
+}
+
+TEST_F(CliTest, CImportLinkErrorsPreserveInputsAndExistingOutput) {
+    const auto file = c_example();
+    const auto output = source("previous", "program");
+    const auto archive = source(read(GLOIN_TEST_RAMP), "copy.a");
+    expect_error(invoke_raw({file, "--link"}), 2, "--link requires a file path");
+    expect_error(invoke_raw({"--check", "--link", archive, file}), 2, "--link requires");
+    expect_error(invoke_raw({"--emit-object", "-o", output, "--link", archive, file}), 2,
+                 "--link requires");
+    expect_error(invoke_raw({"--link", archive, "-o", archive, file}), 1, "differ from link input");
+    EXPECT_EQ(read(archive), read(GLOIN_TEST_RAMP));
+    expect_error(invoke_raw({"--link", directory + "/missing.a", "-o", output, file}), 1,
+                 "Cannot read link input");
+    expect_error(invoke_raw({"--link", file, "-o", output, file}), 1, "native object or library");
+    auto missing = invoke_raw({"-o", output, file});
+    expect_error(missing, 1, "Native link failed");
+    EXPECT_NE(missing.err.find("ramp_open"), std::string::npos) << missing.err;
+    EXPECT_EQ(read(output), "previous");
+}
 
 #if defined(__APPLE__) && defined(__aarch64__)
 TEST_F(CliTest, MacOSObjectAndExecutableRecordTheSelectedMinimum) {

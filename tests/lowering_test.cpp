@@ -56,6 +56,125 @@ mlir::OwningOpRef<mlir::ModuleOp> parse(mlir::MLIRContext &context, llvm::String
 }
 } // namespace
 
+TEST(LoweringTest, CImportsExportMatchingNarrowAttributesOnDeclarationsAndCalls) {
+    mlir::MLIRContext context;
+    auto compiled =
+        compile_source(R"(
+        def extern "C" probe(x: i8, y: u16) -> u8;
+        def invoke() -> u8 { return probe(-1, 65535); }
+    )",
+                       "import.gloin", context, CompilationMode::Module, CompilationOutput::LLVM);
+    ASSERT_TRUE(compiled.success()) << render(*compiled.diagnostics);
+    mlir::registerBuiltinDialectTranslation(context);
+    mlir::registerLLVMDialectTranslation(context);
+    llvm::LLVMContext llvm_context;
+    auto ir = mlir::translateModuleToLLVMIR(*compiled.module, llvm_context);
+    ASSERT_TRUE(ir);
+    auto *probe = ir->getFunction("probe");
+    ASSERT_TRUE(probe && probe->isDeclaration() && probe->hasOneUse());
+    auto *call = llvm::dyn_cast<llvm::CallInst>(*probe->user_begin());
+    ASSERT_TRUE(call);
+#if defined(__linux__) && defined(__aarch64__)
+    constexpr bool extended = false;
+#else
+    constexpr bool extended = true;
+#endif
+    for (auto attrs : {probe->getAttributes(), call->getAttributes()}) {
+        EXPECT_EQ(attrs.hasParamAttr(0, llvm::Attribute::SExt), extended);
+        EXPECT_EQ(attrs.hasParamAttr(1, llvm::Attribute::ZExt), extended);
+        EXPECT_EQ(attrs.hasRetAttr(llvm::Attribute::ZExt), extended);
+        EXPECT_FALSE(attrs.hasParamAttr(0, llvm::Attribute::ZExt));
+        EXPECT_FALSE(attrs.hasParamAttr(1, llvm::Attribute::SExt));
+        EXPECT_FALSE(attrs.hasRetAttr(llvm::Attribute::SExt));
+    }
+}
+
+TEST(LoweringTest, CImportsRetainOpaquePointeesUntilAbiLowering) {
+    const auto *source = R"(
+        def extern "C" struct File;
+        def extern "C" struct Queue;
+        def extern "C" lookup(q: *Queue) -> *File;
+        def extern "C" inspect(f: *const File) -> i32;
+        def query(q: *Queue) -> i32 { return inspect(lookup(q)); }
+    )";
+    mlir::MLIRContext context;
+    auto high = compile_source(source, "opaque.gloin", context, CompilationMode::Module);
+    ASSERT_TRUE(high.success()) << render(*high.diagnostics);
+    auto lookup = high.module->lookupSymbol<mlir::func::FuncOp>("lookup");
+    auto inspect = high.module->lookupSymbol<mlir::func::FuncOp>("inspect");
+    ASSERT_TRUE(lookup && inspect);
+    auto file = mlir::cast<gloin::GloinPointerType>(lookup.getResultTypes().front());
+    auto queue = mlir::cast<gloin::GloinPointerType>(lookup.getArgumentTypes().front());
+    auto view = mlir::cast<gloin::GloinPointerType>(inspect.getArgumentTypes().front());
+    EXPECT_TRUE(mlir::isa<gloin::GloinOpaqueCType>(file.getPointee()));
+    EXPECT_NE(file.getPointee(), queue.getPointee());
+    EXPECT_EQ(file.getPointee(), view.getPointee());
+    EXPECT_TRUE(file.getNullable() && !file.getReadOnly() && view.getReadOnly());
+    EXPECT_TRUE(high.module->getOps<gloin::StructDefinitionOp>().empty());
+    auto roundtrip = parse(context, print(*high.module));
+    ASSERT_TRUE(roundtrip);
+    Diagnostics diagnostics;
+    ASSERT_TRUE(verify_module(*roundtrip, diagnostics)) << render(diagnostics);
+    auto lowered = compile_source(source, "opaque.gloin", context, CompilationMode::Module,
+                                  CompilationOutput::LLVM);
+    ASSERT_TRUE(lowered.success()) << render(*lowered.diagnostics);
+    expect_exportable(*lowered.module);
+    auto fn = lowered.module->lookupSymbol<mlir::LLVM::LLVMFuncOp>("lookup");
+    ASSERT_TRUE(fn);
+    auto pointer = mlir::LLVM::LLVMPointerType::get(&context);
+    EXPECT_EQ(fn.getFunctionType().getParamType(0), pointer);
+    EXPECT_EQ(fn.getFunctionType().getReturnType(), pointer);
+
+    // An ordinary function cannot smuggle an unsized pointee into a value slot.
+    auto invalid = parse(context, R"(module {
+        func.func private @bad(!gloin.opaque_c<"File">)
+    })");
+    ASSERT_TRUE(invalid);
+    Diagnostics rejected;
+    EXPECT_FALSE(lower_to_llvm(std::move(invalid), rejected));
+    EXPECT_NE(render(rejected).find("No supported lowering for type"), std::string::npos)
+        << render(rejected);
+}
+
+TEST(LoweringTest, CImportsRejectForgedDeclarationsAndInconsistentCallAttributes) {
+    mlir::MLIRContext context;
+    for (
+        const auto *declaration :
+        {"func.func private @bad(i1) attributes {gloin.extern_c}",
+         R"(func.func private @bad(!gloin.opaque_c<"File">) attributes {gloin.extern_c})",
+         R"(func.func private @bad(!gloin.ptr<!gloin.opaque_c<"File">, false, false>) attributes {gloin.extern_c})",
+         R"(func.func private @bad(!gloin.ptr<!gloin.struct<"File">, true, false>) attributes {gloin.extern_c})",
+         "func.func @bad() attributes {gloin.extern_c} { return }",
+         "llvm.func @bad(i32, ...) attributes {gloin.extern_c}",
+         "llvm.func @bad(!llvm.ptr<1>) attributes {gloin.extern_c}",
+         "llvm.func @malloc(i64) -> !llvm.ptr attributes {gloin.extern_c}",
+         "llvm.func @bad() -> !llvm.struct<(i32, i32)> attributes {gloin.extern_c}"}) {
+        SCOPED_TRACE(declaration);
+        auto module = parse(context, std::string("module { ") + declaration + " }");
+        ASSERT_TRUE(module);
+        Diagnostics diagnostics;
+        EXPECT_FALSE(verify_module(*module, diagnostics));
+        EXPECT_NE(render(diagnostics).find("C import"), std::string::npos) << render(diagnostics);
+    }
+
+    for (auto mode : {CompilationOutput::HighLevel, CompilationOutput::LLVM}) {
+        auto compiled = compile_source(R"(def extern "C" take(x: i8) -> void;
+                                         def use() -> void { take(-1); })",
+                                       "call.gloin", context, CompilationMode::Module, mode);
+        ASSERT_TRUE(compiled.success()) << render(*compiled.diagnostics);
+        mlir::Builder b(&context);
+        auto different = b.getDictionaryAttr({b.getNamedAttr("llvm.zeroext", b.getUnitAttr())});
+        compiled.module->walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir::func::CallOp, mlir::LLVM::CallOp>(op))
+                op->setAttr("arg_attrs", b.getArrayAttr({different}));
+        });
+        Diagnostics diagnostics;
+        EXPECT_FALSE(verify_module(*compiled.module, diagnostics));
+        EXPECT_NE(render(diagnostics).find("matching ABI attributes"), std::string::npos)
+            << render(diagnostics);
+    }
+}
+
 TEST(LoweringTest, NominalAggregateStorageRejectsForgedElementExtents) {
     mlir::MLIRContext context;
     auto compiled = compile_source(R"(

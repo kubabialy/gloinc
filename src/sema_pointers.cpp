@@ -170,6 +170,10 @@ std::shared_ptr<Type> Sema::check_pointer_unary(const PrefixExpression *expressi
             log_error("Dereference requires a pointer or reference");
         return nullptr;
     }
+    if (dynamic_cast<OpaqueCType *>(pointer->pointee.get())) {
+        log_error("Cannot dereference an opaque C handle");
+        return nullptr;
+    }
     return pointer->pointee;
 }
 
@@ -222,6 +226,10 @@ std::shared_ptr<Type> Sema::check_pointer_offset(const InfixExpression *expressi
     if (!pointer || !pointer->nullable || std::dynamic_pointer_cast<FunctionType>(pointer->pointee) ||
         pointer->pointee->to_string() == "void") {
         log_error("Pointer offset requires a nullable data pointer (*T) on the left");
+        return nullptr;
+    }
+    if (dynamic_cast<OpaqueCType *>(pointer->pointee.get())) {
+        log_error("Cannot offset an opaque C handle");
         return nullptr;
     }
     auto right = check_expression(expression->right.get(), CoreType::I64);

@@ -21,6 +21,7 @@ arguments to run successfully.
 
 | Files | Intended subject | Current follow-up |
 | --- | --- | --- |
+| [c_ffi/main.gloin](c_ffi/main.gloin) | Open and close an opaque C handle inside a local Gloin package. | [Build the C library and link it](../docs/c-ffi.md#linking-a-local-package). |
 | `hashmap.gloin` | Arena hash maps (0.2.1) | Word counts, writable lookup, iteration, removal, and checked allocation. See [hash maps](../docs/hashmaps.md). |
 | `core_counter.gloin` | Scalar core execution | Verified by the CLI tests; broader runnable fixtures are in [core acceptance](../tests/fixtures/core/README.md). |
 | `hello_world.gloin` | Standard output | Runnable with SPEC-022/SPEC-023. |

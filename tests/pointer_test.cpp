@@ -180,6 +180,37 @@ TEST_F(PointerTest, NullChecksAndShortCircuitingDoNotDereferenceThePointer) {
     expect_run(invoke({file}), 42);
 }
 
+TEST_F(PointerTest, CImportsCompareIndexedHandlesWithoutRepeatingSubscripts) {
+    const auto file = source(R"(
+        def extern "C" struct File;
+        def next_index(calls: &i32) -> usize {
+            *calls = *calls + 1;
+            return 0;
+        }
+        def empty(handles: [const *File], calls: &i32) -> bool {
+            return null == handles[next_index(calls)];
+        }
+        def main() -> i32 {
+            def mut calls: i32 = 0;
+            def handles: [*File; 2] = {null, null};
+            if handles[next_index(&calls)] != null { return 1; }
+            if !empty(handles[..], &calls) { return 2; }
+            if handles[0] != handles[1] { return 3; }
+            if calls != 2 { return 4; }
+            return 42;
+        }
+    )");
+    expect_run(invoke({file}), 42);
+    auto bad = source(R"(
+        def extern "C" struct File;
+        def extern "C" struct Queue;
+        def same(files: [*File], queues: [*Queue]) -> bool {
+            return files[0] == queues[0];
+        }
+    )");
+    expect_error(invoke({"--check", bad}), 1, "identical pointee types");
+}
+
 TEST_F(PointerTest, NullableDereferencesTrapBeforeAnyLoadStoreOrReferenceCreation) {
     for (const std::string body :
          {"def p: *i32 = null; *p;", "def p: *i32 = null; *p = 42;",

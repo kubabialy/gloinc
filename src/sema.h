@@ -134,6 +134,13 @@ struct EnumType : public StructType {
     std::string to_string() const override { return "enum " + name; }
 };
 
+struct OpaqueCType final : StructType {
+    explicit OpaqueCType(std::string name) : StructType(std::move(name), {}, false) {}
+    std::string to_string() const override {
+        return owner ? owner->module_name + "." + name : name;
+    }
+};
+
 struct PointerType : public Type {
     std::shared_ptr<Type> pointee;
     bool nullable;
@@ -474,7 +481,8 @@ class Sema {
     void leave_scope();
 
     // Helpers
-    std::shared_ptr<Type> resolve_type_from_string(const std::string &name);
+    std::shared_ptr<Type> resolve_type_from_string(const std::string &name,
+                                                   bool nullable_pointee = false);
     std::shared_ptr<Type> get_builtin_type(const std::string &name);
     void log_error(const std::string &msg);
 

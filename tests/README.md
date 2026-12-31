@@ -8,27 +8,27 @@ not additional test cases. `tests/runtime/arena_test.cpp` is a separate native
 `gloin_arena_test` target, registered with CTest and independent of LLVM. `tests/runtime/standard_test.cpp`
 `tests/runtime/numeric_test.cpp`, `tests/runtime/io_test.cpp`, `tests/runtime/net_test.cpp`, `tests/runtime/tls_test.cpp`, `tests/runtime/context_test.cpp`, `tests/runtime/math_test.cpp`, `tests/runtime/time_random_test.cpp`, `tests/runtime/worker_test.cpp`, and `tests/runtime/executor_test.cpp` comprise the independent `gloin_standard_test` target.
 
-CTest discovers **1314 tests on Linux** and **1315 on Apple Silicon macOS**.
+CTest discovers **1334 tests on Linux** and **1335 on Apple Silicon macOS**.
 
 | Suite | Tests |
 | --- | ---: |
 | LexerTest | 34 |
 | DiagnosticsTest | 20 |
 | CheckedProgramTest | 13 |
-| ParserTest | 53 |
+| ParserTest | 55 |
 | ScopeTest | 11 |
 | VariablesTest | 17 |
 | NumericTest | 12 |
 | EndianTest | 7 |
 | PackedTest | 36 |
-| FunctionsTest | 12 |
+| FunctionsTest | 16 |
 | OperatorsTest | 17 |
 | ControlFlowTest | 12 |
 | ForUnlessTest | 15 |
 | ContinueTest | 8 |
 | BreakTest | 9 |
 | SelectionTest | 7 |
-| LoweringTest | 90 |
+| LoweringTest | 93 |
 | SemaTest | 9 |
 | SemaAsyncTest | 4 |
 | MLIRSetup | 4 |
@@ -45,8 +45,8 @@ CTest discovers **1314 tests on Linux** and **1315 on Apple Silicon macOS**.
 | AsyncTest | 2 |
 | ArrayStringTest | 4 |
 | UnlessTest | 1 |
-| JitRunnerTest | 18 |
-| CliTest | 35 on Linux, 36 on Apple Silicon (includes Mach-O deployment target coverage) |
+| JitRunnerTest | 19 |
+| CliTest | 41 on Linux, 42 on Apple Silicon (includes Mach-O deployment target coverage) |
 | StandardModuleTest | 17 |
 | StandardLibraryTest | 26 |
 | StringLibraryTest | 22 |
@@ -83,13 +83,13 @@ CTest discovers **1314 tests on Linux** and **1315 on Apple Silicon macOS**.
 | WorkerRuntimeTest | 1 |
 | ExecutorRuntimeTest | 6 |
 | DeferredExecutionTest | 3 |
-| ModuleTest | 29 |
+| ModuleTest | 31 |
 | OrdinaryStructTest | 14 |
 | EnumTest | 3 |
-| PointerTest | 20 |
+| PointerTest | 21 |
 | MethodTest | 19 |
 | DeferTest | 24 |
-| CoreAcceptanceTest | 195 |
+| CoreAcceptanceTest | 196 |
 | E2ETest | 31 |
 | ExternalRunnerTest | 8 |
 
@@ -111,6 +111,18 @@ a Gloin entry point in JIT and native O0/O2. It opens two loopback connections,
 parks both readers and verifies that B completes before A receives its byte.
 
 ## Running and inspecting tests
+
+The C import tests exercise declarations, visibility, worker restrictions,
+malformed IR and the platform C ABI. They distinguish same-named handles
+from different modules and reject attempts to access their storage.
+They compare narrow arguments and results,
+register and stack arguments, and discarded nonfinite results against a
+[separately built C library](support/c_abi.c). C also checks that a borrowed
+read-only handle retains its address through an array and a generic wrapper.
+The [local package](../examples/c_ffi/main.gloin)
+exercises a static archive, a shared library, owned handles, null handles, failure cleanup
+and byte-buffer guards in native and JIT execution. Filter with
+`ctest --test-dir build -R 'CImport' --output-on-failure`.
 
 `GloinFloatProofSmoke` is written in Gloin. Its semantic driver runs 90 cases
 under native O0, native O2, and JIT: signed zero, subnormal rounding, separate
